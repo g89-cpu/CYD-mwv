@@ -31,6 +31,13 @@ public:
   }
   int GET() { return perform(nullptr); }
   int POST(const String& body) { return perform(body.c_str()); }
+  int getSize() { return (int)resp.size(); }
+  struct MemStream {
+    const uint8_t* p; size_t len, pos = 0;
+    int available() { return (int)(len - pos); }
+    size_t readBytes(uint8_t* dst, size_t n) { size_t c = std::min(n, len - pos); std::memcpy(dst, p + pos, c); pos += c; return c; }
+  } ms;
+  MemStream* getStreamPtr() { ms = {(const uint8_t*)resp.data(), resp.size(), 0}; return &ms; }
   String getString() { return resp; }
   void end() { if (hdrs) { curl_slist_free_all(hdrs); hdrs = nullptr; } }
 };

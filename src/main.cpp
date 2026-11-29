@@ -9,6 +9,14 @@
 #include <ArduinoJson.h>
 #include "yas209.h"
 #include "victron.h"
+#include <TJpg_Decoder.h>
+
+uint8_t* artJpgBuf = nullptr;
+size_t artJpgLen = 0;
+String cachedArtUrl = "";
+int titleScrollOffset = 0;
+unsigned long lastTitleScrollMs = 0;
+
 #define GFX_BLACK 0x0000
 #define GFX_WHITE 0xFFFF
 #define GFX_RED 0xF800
@@ -51,17 +59,122 @@ const char* TIMEZONE = "America/New_York";
 Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE,VSYNC,HSYNC,PCLK,R0,R1,R2,R3,R4,G0,G1,G2,G3,G4,G5,B0,B1,B2,B3,B4,0,8,4,8,0,8,4,8,1,16000000);
 Arduino_RGB_Display *gfx = new Arduino_RGB_Display(SCREEN_WIDTH, SCREEN_HEIGHT, rgbpanel);
 TAMC_GT911 ts = TAMC_GT911(TOUCH_SDA, TOUCH_SCL, TOUCH_INT, TOUCH_RST, SCREEN_WIDTH, SCREEN_HEIGHT);
+
+bool tftOutput(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
+  if (y >= SCREEN_HEIGHT) return false;
+  gfx->draw16bitRGBBitmap(x, y, bitmap, w, h);
+  return true;
+}
 const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=39.9276&longitude=-74.7379&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America/New_York&forecast_days=5";
 JsonDocument weatherDoc; bool weatherLoaded = false;
 enum ScreenState { SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON };
 ScreenState currentScreen = SCREEN_WEATHER;
-bool manualScreenLock = false; bool showDailyForecast = false; int inspectCol = -1;
+bool manualScreenLock = false; bool wasActiveStream = false; bool showDailyForecast = false; int inspectCol = -1;
 IPAddress soundBarIP(192, 168, 12, 223); IPAddress victronIP(192, 168, 12, 97);
 YasState yas; struct tm timeinfo;
 unsigned long lastClockDraw = 0, lastWeatherFetch = 0, lastYasPoll = 0, lastVictronDraw = 0, lastTouchMs = 0, stoppedSinceMs = 0;
 int touchStartY = -1;
 void fetchWeatherData(); void drawTopBar(); void displayScreen();
-void displayMusicScreen(); void displayWeatherScreen(); void displayInspectCard(int col); void displayVictronScreen();
+void fetchAlbumArt(const String& url) {
+  if (url == cachedArtUrl) return;
+  cachedArtUrl = url;
+  artJpgLen = 0;
+  if (url.length() == 0) return;
+  if (!artJpgBuf) artJpgBuf = (uint8_t*)malloc(40960);
+  if (!artJpgBuf) return;
+
+  HTTPClient http;
+  WiFiClientSecure secClient;
+  bool ok = false;
+  if (url.startsWith("https")) {
+    secClient.setInsecure();
+    ok = http.begin(secClient, url);
+  } else {
+    ok = http.begin(url);
+  }
+  if (ok) {
+    http.setTimeout(2500);
+    if (http.GET() == HTTP_CODE_OK) {
+      int sz = http.getSize();
+      if (sz > 0 && sz <= 40960) {
+        auto* stream = http.getStreamPtr();
+        size_t got = 0;
+        while (got < (size_t)sz && stream->available()) {
+          got += stream->readBytes(artJpgBuf + got, (size_t)sz - got);
+        }
+        artJpgLen = got;
+      }
+    }
+    http.end();
+  }
+}
+
+void displayMusicScreen() {
+  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
+  gfx->fillRoundRect(30, 72, 740, 162, 12, GFX_CARD);
+
+  String stLabel = (yas.transportState == "NO_MEDIA_PRESENT") ? "IDLE / TV" : yas.transportState;
+  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(52, 90);
+  gfx->printf("YAMAHA YAS-209  |  %s", stLabel.c_str());
+
+  // Song title (max 29 chars at size 3 = 522px, stops cleanly before album art at x=618)
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(52, 132);
+  if (yas.title.length() <= 29) {
+    gfx->print(yas.title);
+  } else {
+    String padded = yas.title + "   *   ";
+    String win = "";
+    for (int i = 0; i < 29; i++) win += padded[(titleScrollOffset + i) % padded.length()];
+    gfx->print(win);
+  }
+
+  // Channel & Artist in bright white for high contrast (max 45 chars at size 2 = 540px)
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(52, 186);
+  String sub = (yas.source.length() > 0) ? (yas.source + ": " + yas.artist) : yas.artist;
+  if (yas.album.length() > 0 && yas.album != yas.artist) {
+    String withAlbum = sub + " | " + yas.album;
+    if (withAlbum.length() <= 45) sub = withAlbum;
+  }
+  gfx->print(sub.substring(0, 45));
+
+  // Right-side 140x140 Album Art box (x: 618..758, y: 83..223)
+  fetchAlbumArt(yas.artUrl);
+  gfx->fillRoundRect(618, 83, 140, 140, 8, GFX_DARK);
+  if (artJpgLen > 0 && artJpgBuf) {
+    uint16_t jw = 0, jh = 0;
+    TJpgDec.getJpgSize(&jw, &jh, artJpgBuf, artJpgLen);
+    uint8_t scale = 1;
+    if (jw > 280 || jh > 280) scale = 4;
+    else if (jw > 140 || jh > 140) scale = 2;
+    TJpgDec.setJpgScale(scale);
+    int dw = jw / scale, dh = jh / scale;
+    int ax = 618 + max(0, (140 - dw) / 2);
+    int ay = 83 + max(0, (140 - dh) / 2);
+    TJpgDec.drawJpg(ax, ay, artJpgBuf, artJpgLen);
+  } else {
+    gfx->drawRoundRect(618, 83, 140, 140, 8, GFX_GRAY);
+    gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2);
+    gfx->setCursor(658, 145);
+    gfx->print(yas.isWifiStream ? "MUSIC" : "TV/ARC");
+  }
+
+  // Volume Bar
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(30, 268);
+  gfx->printf("Volume: %d%%", yas.volume);
+  gfx->fillRoundRect(180, 264, 590, 26, 8, GFX_DARK);
+  int barW = map(constrain(yas.volume, 0, 100), 0, 100, 0, 590);
+  if (barW > 0) gfx->fillRoundRect(180, 264, barW, 26, 8, GFX_BLUE);
+
+  // Transport Buttons
+  const char* btns[] = {"Vol -", (yas.transportState == "PLAYING") ? "Pause" : "Play", "Next", "Vol +"};
+  int bx[] = {30, 215, 415, 605}, bw[] = {165, 180, 170, 165};
+  for (int i = 0; i < 4; i++) {
+    gfx->fillRoundRect(bx[i], 332, bw[i], 100, 12, (i == 1) ? GFX_BLUE : GFX_CARD);
+    gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(bx[i] + 36, 370); gfx->print(btns[i]);
+  }
+}
+
+void displayWeatherScreen(); void displayInspectCard(int col); void displayVictronScreen();
 String formatCardHour(const char* iso) {
   if (!iso || strlen(iso) < 16) return String(iso ? iso : "");
   int h = atoi(iso + 11);
@@ -114,6 +227,7 @@ const char* wmoToText(int code) {
 void setup() {
   Serial.begin(115200); ledcAttach(BACKLIGHT_PIN, 5000, 8); ledcWrite(BACKLIGHT_PIN, 255);
   gfx->begin(); gfx->setRotation(0); gfx->fillScreen(GFX_BLACK);
+  TJpgDec.setCallback(tftOutput);
   ts.begin(); ts.setRotation(ROTATION_INVERTED);
   gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(20, 20); gfx->print("Connecting to Wi-Fi...");
   WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -144,12 +258,28 @@ void loop() {
     bool activeStream = (yas.transportState == "PLAYING" && yas.isWifiStream);
     if (activeStream) {
       stoppedSinceMs = 0;
-      if (!manualScreenLock && currentScreen != SCREEN_MUSIC) { currentScreen = SCREEN_MUSIC; displayScreen(); }
+      if (!wasActiveStream) {
+        manualScreenLock = false;
+        if (currentScreen != SCREEN_MUSIC) { currentScreen = SCREEN_MUSIC; displayScreen(); }
+      }
     } else {
       if (stoppedSinceMs == 0) stoppedSinceMs = nowMs;
       if (!manualScreenLock && currentScreen == SCREEN_MUSIC && (nowMs - stoppedSinceMs >= 15000UL)) { currentScreen = SCREEN_WEATHER; displayScreen(); }
     }
+    if (yas.title != prevTitle) titleScrollOffset = 0;
+    wasActiveStream = activeStream;
     if (currentScreen == SCREEN_MUSIC && (yas.title != prevTitle || yas.transportState != prevState || yas.volume != prevVol)) displayMusicScreen();
+  }
+  if (currentScreen == SCREEN_MUSIC && yas.title.length() > 29 && (nowMs - lastTitleScrollMs >= 240)) {
+    lastTitleScrollMs = nowMs;
+    String padded = yas.title + "   *   ";
+    titleScrollOffset = (titleScrollOffset + 1) % padded.length();
+    gfx->setTextColor(GFX_WHITE, GFX_CARD);
+    gfx->setTextSize(3);
+    gfx->setCursor(52, 132);
+    String win = "";
+    for (int i = 0; i < 29; i++) win += padded[(titleScrollOffset + i) % padded.length()];
+    gfx->print(win);
   }
   if (currentScreen == SCREEN_VICTRON && nowMs - lastVictronDraw >= 1500) { lastVictronDraw = nowMs; displayVictronScreen(); }
   if (nowMs - lastWeatherFetch >= 900000UL) {
@@ -164,7 +294,7 @@ void loop() {
       if (p.y < 52) {
         inspectCol = -1; manualScreenLock = true;
         if (p.x >= 440 && p.x < 560) { currentScreen = SCREEN_MUSIC; displayScreen(); }
-        else if (p.x >= 560 && p.x < 680) { currentScreen = SCREEN_WEATHER; manualScreenLock = false; displayScreen(); }
+        else if (p.x >= 560 && p.x < 680) { currentScreen = SCREEN_WEATHER; displayScreen(); }
         else if (p.x >= 680) { currentScreen = SCREEN_VICTRON; displayScreen(); }
         lastTouchMs = nowMs;
       } else if (currentScreen == SCREEN_MUSIC && p.y >= 340 && p.y <= 440) {
@@ -213,27 +343,6 @@ void displayScreen() {
   if (currentScreen == SCREEN_MUSIC) displayMusicScreen();
   else if (currentScreen == SCREEN_WEATHER) displayWeatherScreen();
   else displayVictronScreen();
-}
-void displayMusicScreen() {
-  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
-  gfx->fillRoundRect(30, 70, 740, 175, 12, GFX_CARD);
-  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(52, 88);
-  gfx->printf("YAMAHA YAS-209  |  %s", yas.transportState.c_str());
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(52, 128);
-  gfx->print(yas.title.substring(0, 36));
-  gfx->setTextColor(GFX_GRAY); gfx->setTextSize(2); gfx->setCursor(52, 180);
-  gfx->print(yas.artist.substring(0, 54));
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(30, 272);
-  gfx->printf("Volume: %d%%", yas.volume);
-  gfx->fillRoundRect(180, 268, 590, 26, 8, GFX_DARK);
-  int barW = map(constrain(yas.volume, 0, 100), 0, 100, 0, 590);
-  if (barW > 0) gfx->fillRoundRect(180, 268, barW, 26, 8, GFX_BLUE);
-  const char* btns[] = {"Vol -", (yas.transportState == "PLAYING") ? "Pause" : "Play", "Next", "Vol +"};
-  int bx[] = {30, 215, 415, 605}, bw[] = {165, 180, 170, 165};
-  for (int i = 0; i < 4; i++) {
-    gfx->fillRoundRect(bx[i], 340, bw[i], 95, 12, (i == 1) ? GFX_BLUE : GFX_CARD);
-    gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(bx[i] + 36, 376); gfx->print(btns[i]);
-  }
 }
 void displayWeatherScreen() {
   gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
