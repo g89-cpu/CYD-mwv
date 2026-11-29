@@ -409,27 +409,80 @@ void displayInspectCard(int col) {
 }
 void displayVictronScreen() {
   gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
-  gfx->fillRoundRect(25, 70, 365, 385, 12, GFX_CARD);
-  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(45, 90);
-  gfx->print(victronData.connected ? "BATTERY (LIVE MQTT)" : "BATTERY (CONNECTING...)");
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(5); gfx->setCursor(45, 135);
+
+  // Left Card: Battery Bank & System Flow
+  gfx->fillRoundRect(25, 68, 365, 392, 12, GFX_CARD);
+  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(45, 86);
+  gfx->print(victronData.connected ? "24V BATTERY  |  LIVE" : "BATTERY  |  CONNECTING");
+
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(5); gfx->setCursor(45, 124);
   gfx->printf("%.0f%%", victronData.soc);
+
+  // System State pill on top-right of left card
+  gfx->fillRoundRect(215, 126, 155, 36, 8, GFX_DARK);
+  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(228, 136);
+  gfx->print(victronSysStateText(victronData.sysState));
+
   uint16_t socCol = (victronData.soc > 50) ? GFX_GREEN : ((victronData.soc > 20) ? GFX_YELLOW : GFX_RED);
-  gfx->fillRoundRect(45, 200, 320, 28, 8, GFX_DARK);
-  int sw = map(constrain((int)victronData.soc, 0, 100), 0, 100, 0, 320);
-  if (sw > 0) gfx->fillRoundRect(45, 200, sw, 28, 8, socCol);
+  gfx->fillRoundRect(45, 184, 325, 26, 8, GFX_DARK);
+  int sw = map(constrain((int)victronData.soc, 0, 100), 0, 100, 0, 325);
+  if (sw > 0) gfx->fillRoundRect(45, 184, sw, 26, 8, socCol);
+
   const char* stTxt = (victronData.battState == 1) ? "Charging" : ((victronData.battState == 2) ? "Discharging" : "Idle");
   gfx->setTextSize(2); gfx->setTextColor(GFX_WHITE);
-  gfx->setCursor(45, 255); gfx->printf("Voltage: %.2f V", victronData.voltage);
-  gfx->setCursor(45, 295); gfx->printf("Current: %.1f A  (%.0f W)", victronData.current, victronData.battPower);
-  gfx->setTextColor(socCol); gfx->setCursor(45, 340); gfx->printf("State: %s", stTxt);
-  const char* titles[] = {"SOLAR PV", "AC LOADS", "GRID / SHORE"};
-  float vals[] = {victronData.pvPower, victronData.acLoads, victronData.gridPower};
-  uint16_t cols[] = {GFX_YELLOW, GFX_CYAN, GFX_GREEN};
-  for (int i = 0; i < 3; i++) {
-    int y = 70 + i * 133;
-    gfx->fillRoundRect(410, y, 365, 118, 12, GFX_CARD);
-    gfx->setTextColor(cols[i]); gfx->setTextSize(2); gfx->setCursor(430, y + 18); gfx->print(titles[i]);
-    gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(430, y + 58); gfx->printf("%.0f W", vals[i]);
+  gfx->setCursor(45, 232); gfx->printf("Voltage:  %.2f V", victronData.voltage);
+  gfx->setCursor(45, 268); gfx->printf("Current:  %.1f A  (%.0f W)", victronData.current, victronData.battPower);
+  gfx->setTextColor(socCol);
+  gfx->setCursor(45, 304); gfx->printf("Battery:  %s", stTxt);
+
+  // Live Energy Flow Banner at bottom of left card
+  gfx->fillRoundRect(45, 352, 325, 88, 10, GFX_DARK);
+  gfx->setTextColor(GFX_GRAY); gfx->setTextSize(2); gfx->setCursor(60, 366);
+  gfx->print("POWER FLOW");
+  gfx->setTextColor(GFX_WHITE); gfx->setCursor(60, 400);
+  if (victronData.shoreConnected) {
+    gfx->print("Shore -> Loads & Batt");
+  } else if (victronData.battPower > 15.0f) {
+    gfx->print("Solar -> Battery & Loads");
+  } else if (victronData.pvPower > 15.0f) {
+    gfx->print("Solar + Batt -> AC Loads");
+  } else {
+    gfx->print("Battery -> AC Loads");
+  }
+
+  // Right Card 1: Solar PV + Today Yield (kWh across 3 MPPTs)
+  float totalYield = victronData.pvYield0 + victronData.pvYield1 + victronData.pvYield2;
+  gfx->fillRoundRect(410, 68, 365, 120, 12, GFX_CARD);
+  gfx->setTextColor(GFX_YELLOW); gfx->setTextSize(2); gfx->setCursor(430, 84);
+  gfx->print("SOLAR PV (3 MPPT)");
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(430, 114);
+  gfx->printf("%.0f W", victronData.pvPower);
+  gfx->setTextColor(GFX_GREEN); gfx->setTextSize(2); gfx->setCursor(430, 158);
+  gfx->printf("Today: %.2f kWh", totalYield);
+
+  // Right Card 2: AC Loads + Inverter Volts/Hz
+  gfx->fillRoundRect(410, 204, 365, 120, 12, GFX_CARD);
+  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(430, 220);
+  gfx->print("AC LOADS");
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(430, 250);
+  gfx->printf("%.0f W", victronData.acLoads);
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(430, 294);
+  gfx->printf("Out: %.1f V  |  %.1f Hz", victronData.acOutV, victronData.acOutF);
+
+  // Right Card 3: Shore / Grid Connection & Power
+  gfx->fillRoundRect(410, 340, 365, 120, 12, GFX_CARD);
+  gfx->setTextColor(victronData.shoreConnected ? GFX_GREEN : GFX_GRAY);
+  gfx->setTextSize(2); gfx->setCursor(430, 356);
+  gfx->print(victronData.shoreConnected ? "SHORE / GRID  |  ACTIVE" : "SHORE / GRID");
+  if (victronData.shoreConnected) {
+    gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(430, 386);
+    gfx->printf("%.0f W", victronData.shorePower);
+    gfx->setTextColor(GFX_GREEN); gfx->setTextSize(2); gfx->setCursor(430, 430);
+    gfx->print("AC Input Connected");
+  } else {
+    gfx->setTextColor(GFX_YELLOW); gfx->setTextSize(3); gfx->setCursor(430, 392);
+    gfx->print("DISCONNECTED");
+    gfx->setTextColor(GFX_GRAY); gfx->setTextSize(2); gfx->setCursor(430, 430);
+    gfx->print("Running Off-Grid");
   }
 }
