@@ -10,15 +10,29 @@ struct VictronState {
   float current = 0.0f;
   float battPower = 0.0f;
   int battState = 0;
+  int sysState = 0;
   float pvPower = 0.0f;
+  float pvYield0 = 0.0f, pvYield1 = 0.0f, pvYield2 = 0.0f;
   float acLoads = 0.0f;
-  float gridPower = 0.0f;
+  float acOutV = 0.0f;
+  float acOutF = 0.0f;
+  bool shoreConnected = false;
+  float shorePower = 0.0f;
 };
 WiFiClient victronWifiClient;
 PubSubClient victronMqtt(victronWifiClient);
 VictronState victronData;
 unsigned long lastVictronKeepalive = 0;
 unsigned long lastVictronReconnect = 0;
+const char* victronSysStateText(int s) {
+  switch (s) {
+    case 0: return "Off"; case 1: return "Low Power"; case 2: return "Fault";
+    case 3: return "Bulk Charge"; case 4: return "Absorption"; case 5: return "Float";
+    case 6: return "Storage"; case 7: return "Equalize"; case 8: return "Passthru";
+    case 9: return "Inverting"; case 10: return "Assisting"; case 252: return "Ext Control";
+    default: return "Active";
+  }
+}
 void victronCallback(char* topic, byte* payload, unsigned int length) {
   String t = String(topic);
   JsonDocument doc;
@@ -32,12 +46,26 @@ void victronCallback(char* topic, byte* payload, unsigned int length) {
       victronData.battPower = b["power"] | 0.0f;
       victronData.battState = b["state"] | 0;
     }
+  } else if (t.endsWith("/SystemState/State")) {
+    victronData.sysState = doc["value"] | 0;
   } else if (t.endsWith("/Ac/Consumption/L1/Power")) {
     victronData.acLoads = doc["value"] | 0.0f;
   } else if (t.endsWith("/Dc/Pv/Power")) {
     victronData.pvPower = doc["value"] | 0.0f;
-  } else if (t.endsWith("/Ac/Grid/L1/Power")) {
-    victronData.gridPower = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/0/History/Daily/0/Yield")) {
+    victronData.pvYield0 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/1/History/Daily/0/Yield")) {
+    victronData.pvYield1 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/2/History/Daily/0/Yield")) {
+    victronData.pvYield2 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/Ac/Out/L1/V")) {
+    victronData.acOutV = doc["value"] | 0.0f;
+  } else if (t.endsWith("/Ac/Out/L1/F")) {
+    victronData.acOutF = doc["value"] | 0.0f;
+  } else if (t.endsWith("/Ac/ActiveIn/Connected")) {
+    victronData.shoreConnected = ((int)(doc["value"] | 0) == 1);
+  } else if (t.endsWith("/Ac/ActiveIn/L1/P")) {
+    victronData.shorePower = doc["value"] | 0.0f;
   }
 }
 void victronInit(IPAddress ip) {
@@ -54,9 +82,16 @@ void victronLoop() {
       if (victronMqtt.connect("esp32-cyd-dash")) {
         victronData.connected = true;
         victronMqtt.subscribe("N/YOUR_PORTAL_ID/system/0/Batteries");
+        victronMqtt.subscribe("N/YOUR_PORTAL_ID/system/0/SystemState/State");
         victronMqtt.subscribe("N/YOUR_PORTAL_ID/system/0/Ac/Consumption/L1/Power");
         victronMqtt.subscribe("N/YOUR_PORTAL_ID/system/0/Dc/Pv/Power");
-        victronMqtt.subscribe("N/YOUR_PORTAL_ID/system/0/Ac/Grid/L1/Power");
+        victronMqtt.subscribe("N/YOUR_PORTAL_ID/solarcharger/0/History/Daily/0/Yield");
+        victronMqtt.subscribe("N/YOUR_PORTAL_ID/solarcharger/1/History/Daily/0/Yield");
+        victronMqtt.subscribe("N/YOUR_PORTAL_ID/solarcharger/2/History/Daily/0/Yield");
+        victronMqtt.subscribe("N/YOUR_PORTAL_ID/vebus/276/Ac/Out/L1/V");
+        victronMqtt.subscribe("N/YOUR_PORTAL_ID/vebus/276/Ac/Out/L1/F");
+        victronMqtt.subscribe("N/YOUR_PORTAL_ID/vebus/276/Ac/ActiveIn/Connected");
+        victronMqtt.subscribe("N/YOUR_PORTAL_ID/vebus/276/Ac/ActiveIn/L1/P");
         victronMqtt.publish("R/YOUR_PORTAL_ID/keepalive", "");
         lastVictronKeepalive = now;
       }
