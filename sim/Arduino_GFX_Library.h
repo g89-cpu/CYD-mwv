@@ -49,6 +49,14 @@ public:
   void fillRect(int x, int y, int rw, int rh, uint16_t c) { setCol(c); SDL_Rect r{x, y, rw, rh}; SDL_RenderFillRect(ren, &r); }
   void fillRoundRect(int x, int y, int rw, int rh, int, uint16_t c) { fillRect(x, y, rw, rh, c); }
   void drawRoundRect(int x, int y, int rw, int rh, int, uint16_t c) { setCol(c); SDL_Rect r{x, y, rw, rh}; SDL_RenderDrawRect(ren, &r); }
+  void draw16bitRGBBitmap(int x, int y, const uint16_t* bmp, int bw, int bh) {
+    for (int j = 0; j < bh; j++) {
+      for (int i = 0; i < bw; i++) {
+        setCol(bmp[j * bw + i]);
+        SDL_RenderDrawPoint(ren, x + i, y + j);
+      }
+    }
+  }
   void setCursor(int x, int y) { cx = x; cy = y; }
   void setTextSize(int s) { tsize = max(1, s); }
   uint16_t tbg = 0xFFFF; bool hasBg = false;
