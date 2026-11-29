@@ -51,7 +51,7 @@ const char* TIMEZONE = "America/New_York";
 Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE,VSYNC,HSYNC,PCLK,R0,R1,R2,R3,R4,G0,G1,G2,G3,G4,G5,B0,B1,B2,B3,B4,0,8,4,8,0,8,4,8,1,16000000);
 Arduino_RGB_Display *gfx = new Arduino_RGB_Display(SCREEN_WIDTH, SCREEN_HEIGHT, rgbpanel);
 TAMC_GT911 ts = TAMC_GT911(TOUCH_SDA, TOUCH_SCL, TOUCH_INT, TOUCH_RST, SCREEN_WIDTH, SCREEN_HEIGHT);
-const char* WEATHER_API_URL = "https://open-meteo.com";
+const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=39.9276&longitude=-74.7379&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America/New_York&forecast_days=5";
 JsonDocument weatherDoc; bool weatherLoaded = false;
 enum ScreenState { SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON };
 ScreenState currentScreen = SCREEN_WEATHER;
@@ -151,8 +151,7 @@ void fetchWeatherData() {
   }
 }
 void drawTopBar() {
-  gfx->fillRect(0, 0, SCREEN_WIDTH, 50, GFX_DARK);
-  gfx->setTextSize(2); gfx->setTextColor(GFX_WHITE); gfx->setCursor(16, 17);
+  gfx->setTextSize(2); gfx->setTextColor(GFX_WHITE, GFX_DARK); gfx->setCursor(16, 17);
   char timeBuf[32];
   strftime(timeBuf, sizeof(timeBuf), "%a %I:%M:%S %p", &timeinfo);
   gfx->print(timeBuf);
@@ -165,7 +164,8 @@ void drawTopBar() {
   }
 }
 void displayScreen() {
-  gfx->fillScreen(GFX_BLACK); drawTopBar();
+  gfx->fillRect(0, 0, SCREEN_WIDTH, 50, GFX_DARK);
+  drawTopBar();
   if (currentScreen == SCREEN_MUSIC) displayMusicScreen();
   else if (currentScreen == SCREEN_WEATHER) displayWeatherScreen();
   else displayVictronScreen();
