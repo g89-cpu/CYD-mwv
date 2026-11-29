@@ -2,6 +2,20 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <Arduino_GFX_Library.h>
+
+#ifndef GFX_BLACK
+#define GFX_BLACK   0x0000
+#define GFX_WHITE   0xFFFF
+#define GFX_RED     0xF800
+#define GFX_GREEN   0x07E0
+#define GFX_BLUE    0x001F
+#define GFX_CYAN    0x07FF
+#define GFX_MAGENTA 0xF81F
+#define GFX_YELLOW  0xFFE0
+#define GFX_ORANGE  0xFD20
+#define GFX_GRAY    0x8410
+#endif
+
 #include <TAMC_GT911.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
