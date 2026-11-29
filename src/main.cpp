@@ -69,7 +69,7 @@ const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=3
 JsonDocument weatherDoc; bool weatherLoaded = false;
 enum ScreenState { SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON };
 ScreenState currentScreen = SCREEN_WEATHER;
-bool manualScreenLock = false; bool wasActiveStream = false; bool showDailyForecast = false; int inspectCol = -1;
+bool inStreamSession = false; bool showDailyForecast = false; int inspectCol = -1;
 IPAddress soundBarIP(192, 168, 12, 223); IPAddress victronIP(192, 168, 12, 97);
 YasState yas; struct tm timeinfo;
 unsigned long lastClockDraw = 0, lastWeatherFetch = 0, lastYasPoll = 0, lastVictronDraw = 0, lastTouchMs = 0, stoppedSinceMs = 0;
@@ -258,16 +258,24 @@ void loop() {
     bool activeStream = (yas.transportState == "PLAYING" && yas.isWifiStream);
     if (activeStream) {
       stoppedSinceMs = 0;
-      if (!wasActiveStream) {
-        manualScreenLock = false;
+      if (!inStreamSession) {
+        inStreamSession = true;
         if (currentScreen != SCREEN_MUSIC) { currentScreen = SCREEN_MUSIC; displayScreen(); }
+      }
+    } else if (!yas.isWifiStream) {
+      stoppedSinceMs = 0;
+      if (inStreamSession) {
+        inStreamSession = false;
+        if (currentScreen != SCREEN_WEATHER) { currentScreen = SCREEN_WEATHER; displayScreen(); }
       }
     } else {
       if (stoppedSinceMs == 0) stoppedSinceMs = nowMs;
-      if (!manualScreenLock && currentScreen == SCREEN_MUSIC && (nowMs - stoppedSinceMs >= 15000UL)) { currentScreen = SCREEN_WEATHER; displayScreen(); }
+      if (inStreamSession && (nowMs - stoppedSinceMs >= 15000UL)) {
+        inStreamSession = false;
+        if (currentScreen != SCREEN_WEATHER) { currentScreen = SCREEN_WEATHER; displayScreen(); }
+      }
     }
     if (yas.title != prevTitle) titleScrollOffset = 0;
-    wasActiveStream = activeStream;
     if (currentScreen == SCREEN_MUSIC && (yas.title != prevTitle || yas.transportState != prevState || yas.volume != prevVol)) displayMusicScreen();
   }
   if (currentScreen == SCREEN_MUSIC && yas.title.length() > 29 && (nowMs - lastTitleScrollMs >= 240)) {
@@ -292,7 +300,7 @@ void loop() {
     if (touchStartY < 0) touchStartY = p.y;
     if (nowMs - lastTouchMs > 280) {
       if (p.y < 52) {
-        inspectCol = -1; manualScreenLock = true;
+        inspectCol = -1;
         if (p.x >= 440 && p.x < 560) { currentScreen = SCREEN_MUSIC; displayScreen(); }
         else if (p.x >= 560 && p.x < 680) { currentScreen = SCREEN_WEATHER; displayScreen(); }
         else if (p.x >= 680) { currentScreen = SCREEN_VICTRON; displayScreen(); }
