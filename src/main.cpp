@@ -65,15 +65,41 @@ bool tftOutput(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
   gfx->draw16bitRGBBitmap(x, y, bitmap, w, h);
   return true;
 }
-const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=39.9276&longitude=-74.7379&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America/New_York&forecast_days=5";
+const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=39.9276&longitude=-74.7379&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America/New_York&forecast_days=5";
 JsonDocument weatherDoc; bool weatherLoaded = false;
 enum ScreenState { SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON };
 ScreenState currentScreen = SCREEN_WEATHER;
 bool inStreamSession = false; bool showDailyForecast = false; int inspectCol = -1;
 int brightnessMode = 0; // 0=Auto, 1=Day (255), 2=Dim (64)
+int themeMode = 0;      // 0=Auto (Open-Meteo Sunrise/Sunset only), 1=Light, 2=Dark
+bool lastIsDaylight = false;
 bool victronSolarInspect = false;
 
 extern struct tm timeinfo;
+bool isDaylightNow() {
+  if (themeMode == 1) return true;
+  if (themeMode == 2) return false;
+  if (!weatherLoaded) return false;
+  const char* sr = weatherDoc["daily"]["sunrise"][0] | "";
+  const char* ss = weatherDoc["daily"]["sunset"][0] | "";
+  if (strlen(sr) < 16 || strlen(ss) < 16) return false;
+  int nowMin  = timeinfo.tm_hour * 60 + timeinfo.tm_min;
+  int riseMin = atoi(sr + 11) * 60 + atoi(sr + 14);
+  int setMin  = atoi(ss + 11) * 60 + atoi(ss + 14);
+  return (nowMin >= riseMin && nowMin < setMin);
+}
+
+uint16_t cBg()    { return isDaylightNow() ? 0xFFFF : GFX_BLACK; }
+uint16_t cBar()   { return isDaylightNow() ? 0xE71C : GFX_DARK; }
+uint16_t cCard()  { return isDaylightNow() ? 0xF7BE : GFX_CARD; }
+uint16_t cInner() { return isDaylightNow() ? 0xE71C : GFX_DARK; }
+uint16_t cText()  { return isDaylightNow() ? 0x0000 : GFX_WHITE; }
+uint16_t cMuted() { return isDaylightNow() ? 0x4A49 : GFX_GRAY; }
+uint16_t cCyan()  { return isDaylightNow() ? 0x0393 : GFX_CYAN; }
+uint16_t cWarn()  { return isDaylightNow() ? 0xB260 : GFX_YELLOW; }
+uint16_t cGood()  { return isDaylightNow() ? 0x0460 : GFX_GREEN; }
+uint16_t cBlue()  { return isDaylightNow() ? 0x02B7 : GFX_BLUE; }
+
 void applyBacklight() {
   int b = 255;
   if (brightnessMode == 1) b = 255;
@@ -86,106 +112,7 @@ YasState yas; struct tm timeinfo;
 unsigned long lastClockDraw = 0, lastWeatherFetch = 0, lastYasPoll = 0, lastVictronDraw = 0, lastTouchMs = 0, stoppedSinceMs = 0;
 int touchStartY = -1;
 void fetchWeatherData(); void drawTopBar(); void displayScreen();
-void fetchAlbumArt(const String& url) {
-  if (url == cachedArtUrl) return;
-  cachedArtUrl = url;
-  artJpgLen = 0;
-  if (url.length() == 0) return;
-  if (!artJpgBuf) artJpgBuf = (uint8_t*)malloc(40960);
-  if (!artJpgBuf) return;
-
-  HTTPClient http;
-  WiFiClientSecure secClient;
-  bool ok = false;
-  if (url.startsWith("https")) {
-    secClient.setInsecure();
-    ok = http.begin(secClient, url);
-  } else {
-    ok = http.begin(url);
-  }
-  if (ok) {
-    http.setTimeout(2500);
-    if (http.GET() == HTTP_CODE_OK) {
-      int sz = http.getSize();
-      if (sz > 0 && sz <= 40960) {
-        auto* stream = http.getStreamPtr();
-        size_t got = 0;
-        while (got < (size_t)sz && stream->available()) {
-          got += stream->readBytes(artJpgBuf + got, (size_t)sz - got);
-        }
-        artJpgLen = got;
-      }
-    }
-    http.end();
-  }
-}
-
-void displayMusicScreen() {
-  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
-  gfx->fillRoundRect(30, 72, 740, 162, 12, GFX_CARD);
-
-  String stLabel = (yas.transportState == "NO_MEDIA_PRESENT") ? "IDLE / TV" : yas.transportState;
-  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(52, 90);
-  gfx->printf("YAMAHA YAS-209  |  %s", stLabel.c_str());
-
-  // Song title (max 29 chars at size 3 = 522px, stops cleanly before album art at x=618)
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(52, 132);
-  if (yas.title.length() <= 29) {
-    gfx->print(yas.title);
-  } else {
-    String padded = yas.title + "   *   ";
-    String win = "";
-    for (int i = 0; i < 29; i++) win += padded[(titleScrollOffset + i) % padded.length()];
-    gfx->print(win);
-  }
-
-  // Channel & Artist in bright white for high contrast (max 45 chars at size 2 = 540px)
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(52, 186);
-  String sub = (yas.source.length() > 0) ? (yas.source + ": " + yas.artist) : yas.artist;
-  if (yas.album.length() > 0 && yas.album != yas.artist) {
-    String withAlbum = sub + " | " + yas.album;
-    if (withAlbum.length() <= 45) sub = withAlbum;
-  }
-  gfx->print(sub.substring(0, 45));
-
-  // Right-side 140x140 Album Art box (x: 618..758, y: 83..223)
-  fetchAlbumArt(yas.artUrl);
-  gfx->fillRoundRect(618, 83, 140, 140, 8, GFX_DARK);
-  if (artJpgLen > 0 && artJpgBuf) {
-    uint16_t jw = 0, jh = 0;
-    TJpgDec.getJpgSize(&jw, &jh, artJpgBuf, artJpgLen);
-    uint8_t scale = 1;
-    if (jw > 280 || jh > 280) scale = 4;
-    else if (jw > 140 || jh > 140) scale = 2;
-    TJpgDec.setJpgScale(scale);
-    int dw = jw / scale, dh = jh / scale;
-    int ax = 618 + max(0, (140 - dw) / 2);
-    int ay = 83 + max(0, (140 - dh) / 2);
-    TJpgDec.drawJpg(ax, ay, artJpgBuf, artJpgLen);
-  } else {
-    gfx->drawRoundRect(618, 83, 140, 140, 8, GFX_GRAY);
-    gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2);
-    gfx->setCursor(658, 145);
-    gfx->print(yas.isWifiStream ? "MUSIC" : "TV/ARC");
-  }
-
-  // Volume Bar
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(30, 268);
-  gfx->printf("Volume: %d%%", yas.volume);
-  gfx->fillRoundRect(180, 264, 590, 26, 8, GFX_DARK);
-  int barW = map(constrain(yas.volume, 0, 100), 0, 100, 0, 590);
-  if (barW > 0) gfx->fillRoundRect(180, 264, barW, 26, 8, GFX_BLUE);
-
-  // Transport Buttons
-  const char* btns[] = {"Vol -", (yas.transportState == "PLAYING") ? "Pause" : "Play", "Next", "Vol +"};
-  int bx[] = {30, 215, 415, 605}, bw[] = {165, 180, 170, 165};
-  for (int i = 0; i < 4; i++) {
-    gfx->fillRoundRect(bx[i], 332, bw[i], 100, 12, (i == 1) ? GFX_BLUE : GFX_CARD);
-    gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(bx[i] + 36, 370); gfx->print(btns[i]);
-  }
-}
-
-void displayWeatherScreen(); void displayInspectCard(int col); void displayVictronScreen(); void displayVictronSolarCard();
+void displayMusicScreen(); void displayWeatherScreen(); void displayInspectCard(int col); void displayVictronScreen(); void displayVictronSolarCard();
 String formatCardHour(const char* iso) {
   if (!iso || strlen(iso) < 16) return String(iso ? iso : "");
   int h = atoi(iso + 11);
@@ -259,7 +186,9 @@ void loop() {
     lastClockDraw = nowMs;
     if (getLocalTime(&timeinfo)) {
       applyBacklight();
-      drawTopBar();
+      bool dayNow = isDaylightNow();
+      if (dayNow != lastIsDaylight) { lastIsDaylight = dayNow; displayScreen(); }
+      else drawTopBar();
     }
   }
   if (nowMs - lastYasPoll >= 2500) {
@@ -293,7 +222,7 @@ void loop() {
     lastTitleScrollMs = nowMs;
     String padded = yas.title + "   *   ";
     titleScrollOffset = (titleScrollOffset + 1) % padded.length();
-    gfx->setTextColor(GFX_WHITE, GFX_CARD);
+    gfx->setTextColor(cText(), cCard());
     gfx->setTextSize(3);
     gfx->setCursor(52, 132);
     String win = "";
@@ -312,10 +241,14 @@ void loop() {
     if (nowMs - lastTouchMs > 280) {
       if (p.y < 52) {
         inspectCol = -1; victronSolarInspect = false;
-        if (p.x >= 318 && p.x < 432) {
+        if (p.x >= 244 && p.x < 338) {
           brightnessMode = (brightnessMode + 1) % 3;
           applyBacklight();
           drawTopBar();
+        } else if (p.x >= 342 && p.x < 438) {
+          themeMode = (themeMode + 1) % 3;
+          lastIsDaylight = isDaylightNow();
+          displayScreen();
         } else if (p.x >= 440 && p.x < 560) { currentScreen = SCREEN_MUSIC; displayScreen(); }
         else if (p.x >= 560 && p.x < 680) { currentScreen = SCREEN_WEATHER; displayScreen(); }
         else if (p.x >= 680) { currentScreen = SCREEN_VICTRON; displayScreen(); }
@@ -358,203 +291,306 @@ void fetchWeatherData() {
   }
 }
 void drawTopBar() {
-  gfx->setTextSize(2); gfx->setTextColor(GFX_WHITE, GFX_DARK); gfx->setCursor(16, 17);
+  gfx->setTextSize(2); gfx->setTextColor(cText(), cBar()); gfx->setCursor(10, 17);
   char timeBuf[32];
   strftime(timeBuf, sizeof(timeBuf), "%a %I:%M:%S %p", &timeinfo);
   gfx->print(timeBuf);
-  const char* bLabels[] = {"Auto", "Day", "Dim"};
-  uint16_t bCol = (brightnessMode == 0) ? GFX_CARD : ((brightnessMode == 1) ? GFX_BLUE : GFX_DARK);
-  gfx->fillRoundRect(318, 8, 110, 34, 6, bCol);
-  gfx->drawRoundRect(318, 8, 110, 34, 6, GFX_GRAY);
-  gfx->setTextColor(GFX_WHITE); gfx->setCursor(344, 17); gfx->print(bLabels[brightnessMode]);
 
-  const char* labels[] = {"Music", "Weather", "Victron"};
-  ScreenState states[] = {SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON};
+  const char* bLabels[3] = {"BL:Auto", "BL:Day", "BL:Dim"};
+  uint16_t bCol = (brightnessMode == 0) ? cCard() : ((brightnessMode == 1) ? cBlue() : cInner());
+  gfx->fillRoundRect(244, 8, 92, 34, 6, bCol);
+  gfx->drawRoundRect(244, 8, 92, 34, 6, cMuted());
+  gfx->setTextColor((brightnessMode == 1) ? GFX_WHITE : cText());
+  gfx->setCursor(250, 17); gfx->print(bLabels[brightnessMode]);
+
+  const char* tLabels[3] = {"Th:Auto", "Th:Lite", "Th:Dark"};
+  uint16_t tCol = (themeMode == 0) ? cCard() : cBlue();
+  gfx->fillRoundRect(342, 8, 94, 34, 6, tCol);
+  gfx->drawRoundRect(342, 8, 94, 34, 6, cMuted());
+  gfx->setTextColor((themeMode == 0) ? cText() : GFX_WHITE);
+  gfx->setCursor(348, 17); gfx->print(tLabels[themeMode]);
+
+  const char* labels[3] = {"Music", "Weather", "Victron"};
+  ScreenState states[3] = {SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON};
   for (int i = 0; i < 3; i++) {
     int bx = 445 + i * 116;
-    gfx->fillRoundRect(bx, 8, 110, 34, 6, (currentScreen == states[i]) ? GFX_BLUE : GFX_CARD);
-    gfx->setTextColor(GFX_WHITE); gfx->setCursor(bx + 14, 17); gfx->print(labels[i]);
+    bool active = (currentScreen == states[i]);
+    gfx->fillRoundRect(bx, 8, 110, 34, 6, active ? cBlue() : cCard());
+    gfx->drawRoundRect(bx, 8, 110, 34, 6, cMuted());
+    gfx->setTextColor(active ? GFX_WHITE : cText());
+    gfx->setCursor(bx + 14, 17); gfx->print(labels[i]);
   }
 }
+
 void displayScreen() {
-  gfx->fillRect(0, 0, SCREEN_WIDTH, 50, GFX_DARK);
+  gfx->fillRect(0, 0, SCREEN_WIDTH, 50, cBar());
   drawTopBar();
   if (currentScreen == SCREEN_MUSIC) displayMusicScreen();
   else if (currentScreen == SCREEN_WEATHER) displayWeatherScreen();
+  else if (victronSolarInspect) displayVictronSolarCard();
   else displayVictronScreen();
 }
+
+void fetchAlbumArt(const String& url) {
+  if (url == cachedArtUrl) return;
+  cachedArtUrl = url;
+  artJpgLen = 0;
+  if (url.length() == 0) return;
+  if (!artJpgBuf) artJpgBuf = (uint8_t*)malloc(40960);
+  if (!artJpgBuf) return;
+  HTTPClient http;
+  WiFiClientSecure secClient;
+  bool ok = false;
+  if (url.startsWith("https")) { secClient.setInsecure(); ok = http.begin(secClient, url); }
+  else { ok = http.begin(url); }
+  if (ok) {
+    http.setTimeout(2500);
+    if (http.GET() == HTTP_CODE_OK) {
+      int sz = http.getSize();
+      if (sz > 0 && sz <= 40960) {
+        auto* stream = http.getStreamPtr();
+        size_t got = 0;
+        while (got < (size_t)sz && stream->available()) {
+          got += stream->readBytes(artJpgBuf + got, (size_t)sz - got);
+        }
+        artJpgLen = got;
+      }
+    }
+    http.end();
+  }
+}
+
+void displayMusicScreen() {
+  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, cBg());
+  gfx->fillRoundRect(30, 72, 740, 162, 12, cCard());
+  gfx->drawRoundRect(30, 72, 740, 162, 12, cMuted());
+
+  String stLabel = (yas.transportState == "NO_MEDIA_PRESENT") ? "IDLE / TV" : yas.transportState;
+  gfx->setTextColor(cCyan()); gfx->setTextSize(2); gfx->setCursor(52, 90);
+  gfx->printf("YAMAHA YAS-209  |  %s", stLabel.c_str());
+
+  gfx->setTextColor(cText()); gfx->setTextSize(3); gfx->setCursor(52, 132);
+  if (yas.title.length() <= 29) {
+    gfx->print(yas.title);
+  } else {
+    String padded = yas.title + "   *   ";
+    String win = "";
+    for (int i = 0; i < 29; i++) win += padded[(titleScrollOffset + i) % padded.length()];
+    gfx->print(win);
+  }
+
+  gfx->setTextColor(cText()); gfx->setTextSize(2); gfx->setCursor(52, 186);
+  String sub = yas.artist;
+  if (yas.album.length() > 0 && yas.album != yas.artist) sub += "  |  " + yas.album;
+  if (yas.source.length() > 0) sub = yas.source + ": " + sub;
+  gfx->print(sub.substring(0, 45));
+
+  fetchAlbumArt(yas.artUrl);
+  gfx->fillRoundRect(618, 83, 140, 140, 8, cInner());
+  if (artJpgLen > 0 && artJpgBuf) {
+    uint16_t jw = 0, jh = 0;
+    TJpgDec.getJpgSize(&jw, &jh, artJpgBuf, artJpgLen);
+    uint8_t scale = 1;
+    if (jw > 280 || jh > 280) scale = 4;
+    else if (jw > 140 || jh > 140) scale = 2;
+    TJpgDec.setJpgScale(scale);
+    int dw = jw / scale, dh = jh / scale;
+    int ax = 618 + max(0, (140 - dw) / 2);
+    int ay = 83 + max(0, (140 - dh) / 2);
+    TJpgDec.drawJpg(ax, ay, artJpgBuf, artJpgLen);
+  } else {
+    gfx->drawRoundRect(618, 83, 140, 140, 8, cMuted());
+    gfx->setTextColor(cCyan()); gfx->setTextSize(2);
+    gfx->setCursor(658, 145);
+    gfx->print(yas.isWifiStream ? "MUSIC" : "TV/ARC");
+  }
+
+  gfx->setTextColor(cText()); gfx->setTextSize(2); gfx->setCursor(30, 268);
+  gfx->printf("Volume: %d%%", yas.volume);
+  gfx->fillRoundRect(180, 264, 590, 26, 8, cInner());
+  int barW = map(constrain(yas.volume, 0, 100), 0, 100, 0, 590);
+  if (barW > 0) gfx->fillRoundRect(180, 264, barW, 26, 8, cBlue());
+
+  const char* btns[4] = {"Vol -", (yas.transportState == "PLAYING") ? "Pause" : "Play", "Next", "Vol +"};
+  int bx[4] = {30, 215, 415, 605}, bw[4] = {165, 180, 170, 165};
+  for (int i = 0; i < 4; i++) {
+    gfx->fillRoundRect(bx[i], 332, bw[i], 100, 12, (i == 1) ? cBlue() : cCard());
+    gfx->drawRoundRect(bx[i], 332, bw[i], 100, 12, cMuted());
+    gfx->setTextColor((i == 1) ? GFX_WHITE : cText());
+    gfx->setTextSize(3); gfx->setCursor(bx[i] + 36, 370); gfx->print(btns[i]);
+  }
+}
+
 void displayWeatherScreen() {
-  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
-  if (!weatherLoaded) { gfx->setTextColor(GFX_YELLOW); gfx->setTextSize(2); gfx->setCursor(30, 100); gfx->print("Loading weather..."); return; }
+  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, cBg());
+  if (!weatherLoaded) { gfx->setTextColor(cWarn()); gfx->setTextSize(2); gfx->setCursor(30, 100); gfx->print("Loading weather..."); return; }
   float curTemp = weatherDoc["current"]["temperature_2m"] | 0.0f;
   float feelsLike = weatherDoc["current"]["apparent_temperature"] | 0.0f;
   int curCode = weatherDoc["current"]["weather_code"] | 0;
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(20, 70); gfx->printf("%.0f F", curTemp);
-  gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); gfx->setCursor(165, 72); gfx->print(wmoToText(curCode));
-  gfx->setTextColor(GFX_GRAY); gfx->setCursor(165, 98); gfx->printf("Feels like %.0f F | Southampton, NJ", feelsLike);
-  gfx->fillRoundRect(635, 66, 145, 42, 8, GFX_CARD); gfx->setTextColor(GFX_WHITE); gfx->setCursor(652, 79);
+  gfx->setTextColor(cText()); gfx->setTextSize(4); gfx->setCursor(20, 70); gfx->printf("%.0f F", curTemp);
+  gfx->setTextSize(2); gfx->setTextColor(cCyan()); gfx->setCursor(165, 72); gfx->print(wmoToText(curCode));
+  gfx->setTextColor(cMuted()); gfx->setCursor(165, 98); gfx->printf("Feels like %.0f F | Southampton, NJ", feelsLike);
+  gfx->fillRoundRect(635, 66, 145, 42, 8, cCard()); gfx->drawRoundRect(635, 66, 145, 42, 8, cMuted());
+  gfx->setTextColor(cText()); gfx->setCursor(652, 79);
   gfx->print(showDailyForecast ? "Show Hourly" : "Show 5-Day");
   int startHourIdx = max(0, timeinfo.tm_hour + 1);
   for (int i = 0; i < 5; i++) {
     int x = i * 160 + 6;
-    gfx->fillRoundRect(x, 165, 148, 300, 10, GFX_CARD); gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2);
+    gfx->fillRoundRect(x, 165, 148, 300, 10, cCard());
+    gfx->drawRoundRect(x, 165, 148, 300, 10, cMuted());
+    gfx->setTextColor(cText()); gfx->setTextSize(2);
     if (!showDailyForecast) {
       int idx = startHourIdx + i;
       const char* tStr = weatherDoc["hourly"]["time"][idx] | "00:00";
       gfx->setCursor(x + 14, 185); gfx->print(formatCardHour(tStr));
       gfx->setTextSize(3); gfx->setCursor(x + 14, 235); gfx->printf("%.0f F", (float)(weatherDoc["hourly"]["temperature_2m"][idx] | 0.0f));
-      gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); drawCardCond(x + 14, 290, wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
-      gfx->setTextColor(GFX_YELLOW); gfx->setCursor(x + 14, 345); gfx->printf("Rain: %d%%", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0));
+      gfx->setTextSize(2); gfx->setTextColor(cCyan()); drawCardCond(x + 14, 290, wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
+      gfx->setTextColor(cWarn()); gfx->setCursor(x + 14, 345); gfx->printf("Rain: %d%%", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0));
     } else {
       const char* dStr = weatherDoc["daily"]["time"][i] | "2026-01-01";
       gfx->setCursor(x + 14, 185); gfx->print(formatCardDate(dStr));
       gfx->setTextSize(3); gfx->setCursor(x + 14, 230); gfx->printf("H:%.0f", (float)(weatherDoc["daily"]["temperature_2m_max"][i] | 0.0f));
-      gfx->setTextColor(GFX_GRAY); gfx->setCursor(x + 14, 268); gfx->printf("L:%.0f", (float)(weatherDoc["daily"]["temperature_2m_min"][i] | 0.0f));
-      gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); drawCardCond(x + 14, 315, wmoToText(weatherDoc["daily"]["weather_code"][i] | 0));
-      gfx->setTextColor(GFX_YELLOW); gfx->setCursor(x + 14, 360); gfx->printf("Prec: %d%%", (int)(weatherDoc["daily"]["precipitation_probability_max"][i] | 0));
+      gfx->setTextColor(cMuted()); gfx->setCursor(x + 14, 268); gfx->printf("L:%.0f", (float)(weatherDoc["daily"]["temperature_2m_min"][i] | 0.0f));
+      gfx->setTextSize(2); gfx->setTextColor(cCyan()); drawCardCond(x + 14, 315, wmoToText(weatherDoc["daily"]["weather_code"][i] | 0));
+      gfx->setTextColor(cWarn()); gfx->setCursor(x + 14, 360); gfx->printf("Prec: %d%%", (int)(weatherDoc["daily"]["precipitation_probability_max"][i] | 0));
     }
-    gfx->setTextSize(1); gfx->setTextColor(GFX_GRAY); gfx->setCursor(x + 14, 440); gfx->print("Tap for details");
+    gfx->setTextSize(1); gfx->setTextColor(cMuted()); gfx->setCursor(x + 14, 440); gfx->print("Tap for details");
   }
 }
+
 void displayInspectCard(int col) {
-  gfx->fillRoundRect(60, 70, 680, 380, 14, GFX_DARK); gfx->drawRoundRect(60, 70, 680, 380, 14, GFX_CYAN);
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(85, 92);
+  gfx->fillRoundRect(60, 70, 680, 380, 14, cCard()); gfx->drawRoundRect(60, 70, 680, 380, 14, cCyan());
+  gfx->setTextColor(cText()); gfx->setTextSize(3); gfx->setCursor(85, 92);
   if (!showDailyForecast) {
     int idx = max(0, timeinfo.tm_hour + 1) + col;
     const char* tStr = weatherDoc["hourly"]["time"][idx] | "";
     gfx->printf("Hourly Detail: %s", formatCardHour(tStr).c_str());
-    gfx->setTextColor(GFX_CYAN); gfx->setCursor(85, 148); gfx->printf("Condition: %s", wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
-    gfx->setTextColor(GFX_WHITE); gfx->setCursor(85, 194); gfx->printf("Temp: %.1f F (Feels: %.1f F)", (float)(weatherDoc["hourly"]["temperature_2m"][idx] | 0.0f), (float)(weatherDoc["hourly"]["apparent_temperature"][idx] | 0.0f));
-    gfx->setTextColor(GFX_YELLOW); gfx->setCursor(85, 240); gfx->printf("Precip: %d%% (Est: %.2f in)", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0), (float)(weatherDoc["hourly"]["precipitation"][idx] | 0.0f));
-    gfx->setTextColor(GFX_WHITE); gfx->setCursor(85, 286); gfx->printf("Wind: %.1f mph", (float)(weatherDoc["hourly"]["wind_speed_10m"][idx] | 0.0f));
+    gfx->setTextColor(cCyan()); gfx->setCursor(85, 148); gfx->printf("Condition: %s", wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
+    gfx->setTextColor(cText()); gfx->setCursor(85, 194); gfx->printf("Temp: %.1f F (Feels: %.1f F)", (float)(weatherDoc["hourly"]["temperature_2m"][idx] | 0.0f), (float)(weatherDoc["hourly"]["apparent_temperature"][idx] | 0.0f));
+    gfx->setTextColor(cWarn()); gfx->setCursor(85, 240); gfx->printf("Precip: %d%% (Est: %.2f in)", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0), (float)(weatherDoc["hourly"]["precipitation"][idx] | 0.0f));
+    gfx->setTextColor(cText()); gfx->setCursor(85, 286); gfx->printf("Wind: %.1f mph", (float)(weatherDoc["hourly"]["wind_speed_10m"][idx] | 0.0f));
     gfx->setCursor(85, 332); gfx->printf("Humidity: %d%%", (int)(weatherDoc["hourly"]["relative_humidity_2m"][idx] | 0));
   } else {
     const char* dStr = weatherDoc["daily"]["time"][col] | "";
     gfx->printf("Daily Detail: %s", formatCardDate(dStr).c_str());
-    gfx->setTextColor(GFX_CYAN); gfx->setCursor(85, 148); gfx->printf("Condition: %s", wmoToText(weatherDoc["daily"]["weather_code"][col] | 0));
-    gfx->setTextColor(GFX_WHITE); gfx->setCursor(85, 194); gfx->printf("High: %.1f F | Low: %.1f F", (float)(weatherDoc["daily"]["temperature_2m_max"][col] | 0.0f), (float)(weatherDoc["daily"]["temperature_2m_min"][col] | 0.0f));
-    gfx->setTextColor(GFX_YELLOW); gfx->setCursor(85, 240); gfx->printf("Precip: %d%% (Tot: %.2f in)", (int)(weatherDoc["daily"]["precipitation_probability_max"][col] | 0), (float)(weatherDoc["daily"]["precipitation_sum"][col] | 0.0f));
-    gfx->setTextColor(GFX_WHITE); gfx->setCursor(85, 286); gfx->printf("Max Wind: %.1f mph", (float)(weatherDoc["daily"]["wind_speed_10m_max"][col] | 0.0f));
+    gfx->setTextColor(cCyan()); gfx->setCursor(85, 148); gfx->printf("Condition: %s", wmoToText(weatherDoc["daily"]["weather_code"][col] | 0));
+    gfx->setTextColor(cText()); gfx->setCursor(85, 194); gfx->printf("High: %.1f F | Low: %.1f F", (float)(weatherDoc["daily"]["temperature_2m_max"][col] | 0.0f), (float)(weatherDoc["daily"]["temperature_2m_min"][col] | 0.0f));
+    gfx->setTextColor(cWarn()); gfx->setCursor(85, 240); gfx->printf("Precip: %d%% (Tot: %.2f in)", (int)(weatherDoc["daily"]["precipitation_probability_max"][col] | 0), (float)(weatherDoc["daily"]["precipitation_sum"][col] | 0.0f));
+    gfx->setTextColor(cText()); gfx->setCursor(85, 286); gfx->printf("Max Wind: %.1f mph", (float)(weatherDoc["daily"]["wind_speed_10m_max"][col] | 0.0f));
   }
-  gfx->fillRoundRect(580, 385, 130, 44, 8, GFX_BLUE); gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(615, 399); gfx->print("Back");
+  gfx->fillRoundRect(580, 385, 130, 44, 8, cBlue()); gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(615, 399); gfx->print("Back");
 }
-void displayVictronScreen() {
-  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
 
-  // Left Card: Battery Bank & System Flow
-  gfx->fillRoundRect(25, 68, 365, 392, 12, GFX_CARD);
-  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(45, 86);
+void displayVictronScreen() {
+  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, cBg());
+
+  gfx->fillRoundRect(25, 68, 365, 392, 12, cCard());
+  gfx->drawRoundRect(25, 68, 365, 392, 12, cMuted());
+  gfx->setTextColor(cCyan()); gfx->setTextSize(2); gfx->setCursor(45, 86);
   gfx->print(victronData.connected ? "24V BATTERY  |  LIVE" : "BATTERY  |  CONNECTING");
 
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(5); gfx->setCursor(45, 124);
+  gfx->setTextColor(cText()); gfx->setTextSize(5); gfx->setCursor(45, 124);
   gfx->printf("%.0f%%", victronData.soc);
 
-  // Centered System State pill on top-right of left card
   const char* sysTxt = victronSysStateText(victronData.sysState);
   int pillX = 202, pillW = 168;
   int txtX = pillX + max(6, (pillW - (int)strlen(sysTxt) * 12) / 2);
-  gfx->fillRoundRect(pillX, 126, pillW, 36, 8, GFX_DARK);
-  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(txtX, 136);
+  gfx->fillRoundRect(pillX, 126, pillW, 36, 8, cInner());
+  gfx->setTextColor(cCyan()); gfx->setTextSize(2); gfx->setCursor(txtX, 136);
   gfx->print(sysTxt);
 
-  uint16_t socCol = (victronData.soc > 50) ? GFX_GREEN : ((victronData.soc > 20) ? GFX_YELLOW : GFX_RED);
-  gfx->fillRoundRect(45, 184, 325, 26, 8, GFX_DARK);
+  uint16_t socCol = (victronData.soc > 50) ? cGood() : ((victronData.soc > 20) ? cWarn() : GFX_RED);
+  gfx->fillRoundRect(45, 184, 325, 26, 8, cInner());
   int sw = map(constrain((int)victronData.soc, 0, 100), 0, 100, 0, 325);
   if (sw > 0) gfx->fillRoundRect(45, 184, sw, 26, 8, socCol);
 
   const char* stTxt = (victronData.battState == 1) ? "Charging" : ((victronData.battState == 2) ? "Discharging" : "Idle");
-  gfx->setTextSize(2); gfx->setTextColor(GFX_WHITE);
+  gfx->setTextSize(2); gfx->setTextColor(cText());
   gfx->setCursor(45, 232); gfx->printf("Voltage:  %.2f V", victronData.voltage);
   gfx->setCursor(45, 268); gfx->printf("Current:  %.1f A  (%.0f W)", victronData.current, victronData.battPower);
   gfx->setTextColor(socCol);
   gfx->setCursor(45, 304); gfx->printf("Battery:  %s", stTxt);
 
-  // Live Energy Flow Banner at bottom of left card
-  gfx->fillRoundRect(45, 352, 325, 88, 10, GFX_DARK);
-  gfx->setTextColor(GFX_GRAY); gfx->setTextSize(2); gfx->setCursor(60, 366);
+  gfx->fillRoundRect(45, 352, 325, 88, 10, cInner());
+  gfx->setTextColor(cMuted()); gfx->setTextSize(2); gfx->setCursor(60, 366);
   gfx->print("POWER FLOW");
-  gfx->setTextColor(GFX_WHITE); gfx->setCursor(60, 400);
-  if (victronData.shoreConnected) {
-    gfx->print("Shore -> Loads & Batt");
-  } else if (victronData.battPower > 15.0f) {
-    gfx->print("Solar -> Battery & Loads");
-  } else if (victronData.pvPower > 15.0f) {
-    gfx->print("Solar + Batt -> AC Loads");
-  } else {
-    gfx->print("Battery -> AC Loads");
-  }
+  gfx->setTextColor(cText()); gfx->setCursor(60, 400);
+  if (victronData.shoreConnected) gfx->print("Shore -> Loads & Batt");
+  else if (victronData.battPower > 15.0f) gfx->print("Solar -> Battery & Loads");
+  else if (victronData.pvPower > 15.0f) gfx->print("Solar + Batt -> AC Loads");
+  else gfx->print("Battery -> AC Loads");
 
-  // Right Card 1: Solar PV + Today Yield (kWh across 3 MPPTs)
   float totalYield = victronData.pvYield0 + victronData.pvYield1 + victronData.pvYield2;
-  gfx->fillRoundRect(410, 68, 365, 120, 12, GFX_CARD);
-  gfx->setTextColor(GFX_YELLOW); gfx->setTextSize(2); gfx->setCursor(430, 84);
+  gfx->fillRoundRect(410, 68, 365, 120, 12, cCard());
+  gfx->drawRoundRect(410, 68, 365, 120, 12, cMuted());
+  gfx->setTextColor(cWarn()); gfx->setTextSize(2); gfx->setCursor(430, 84);
   gfx->print("SOLAR PV (3 MPPT)");
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(430, 114);
+  gfx->setTextColor(cText()); gfx->setTextSize(4); gfx->setCursor(430, 114);
   gfx->printf("%.0f W", victronData.pvPower);
-  gfx->setTextColor(GFX_GREEN); gfx->setTextSize(2); gfx->setCursor(430, 158);
+  gfx->setTextColor(cGood()); gfx->setTextSize(2); gfx->setCursor(430, 158);
   gfx->printf("Today: %.2f kWh", totalYield);
-  gfx->setTextColor(GFX_GRAY); gfx->setTextSize(1); gfx->setCursor(668, 86);
+  gfx->setTextColor(cMuted()); gfx->setTextSize(1); gfx->setCursor(668, 86);
   gfx->print("Tap for details");
 
-  // Right Card 2: AC Loads + Inverter Volts/Hz
-  gfx->fillRoundRect(410, 204, 365, 120, 12, GFX_CARD);
-  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(430, 220);
+  gfx->fillRoundRect(410, 204, 365, 120, 12, cCard());
+  gfx->drawRoundRect(410, 204, 365, 120, 12, cMuted());
+  gfx->setTextColor(cCyan()); gfx->setTextSize(2); gfx->setCursor(430, 220);
   gfx->print("AC LOADS");
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(430, 250);
+  gfx->setTextColor(cText()); gfx->setTextSize(4); gfx->setCursor(430, 250);
   gfx->printf("%.0f W", victronData.acLoads);
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(430, 294);
+  gfx->setTextColor(cText()); gfx->setTextSize(2); gfx->setCursor(430, 294);
   gfx->printf("Out: %.1f V  |  %.1f Hz", victronData.acOutV, victronData.acOutF);
 
-  // Right Card 3: Shore / Grid Connection & Power
-  gfx->fillRoundRect(410, 340, 365, 120, 12, GFX_CARD);
-  gfx->setTextColor(victronData.shoreConnected ? GFX_GREEN : GFX_GRAY);
+  gfx->fillRoundRect(410, 340, 365, 120, 12, cCard());
+  gfx->drawRoundRect(410, 340, 365, 120, 12, cMuted());
+  gfx->setTextColor(victronData.shoreConnected ? cGood() : cMuted());
   gfx->setTextSize(2); gfx->setCursor(430, 356);
   gfx->print(victronData.shoreConnected ? "SHORE / GRID  |  ACTIVE" : "SHORE / GRID");
   if (victronData.shoreConnected) {
-    gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(430, 386);
+    gfx->setTextColor(cText()); gfx->setTextSize(4); gfx->setCursor(430, 386);
     gfx->printf("%.0f W", victronData.shorePower);
-    gfx->setTextColor(GFX_GREEN); gfx->setTextSize(2); gfx->setCursor(430, 430);
+    gfx->setTextColor(cGood()); gfx->setTextSize(2); gfx->setCursor(430, 430);
     gfx->print("AC Input Connected");
   } else {
-    gfx->setTextColor(GFX_YELLOW); gfx->setTextSize(3); gfx->setCursor(430, 392);
+    gfx->setTextColor(cWarn()); gfx->setTextSize(3); gfx->setCursor(430, 392);
     gfx->print("DISCONNECTED");
-    gfx->setTextColor(GFX_GRAY); gfx->setTextSize(2); gfx->setCursor(430, 430);
+    gfx->setTextColor(cMuted()); gfx->setTextSize(2); gfx->setCursor(430, 430);
     gfx->print("Running Off-Grid");
   }
 }
 
 void displayVictronSolarCard() {
-  gfx->fillRoundRect(60, 70, 680, 380, 14, GFX_DARK);
-  gfx->drawRoundRect(60, 70, 680, 380, 14, GFX_YELLOW);
+  gfx->fillRoundRect(60, 70, 680, 380, 14, cCard());
+  gfx->drawRoundRect(60, 70, 680, 380, 14, cWarn());
 
   float totW = victronData.pvW0 + victronData.pvW1 + victronData.pvW2;
   float totKwh = victronData.pvYield0 + victronData.pvYield1 + victronData.pvYield2;
 
-  gfx->setTextColor(GFX_YELLOW); gfx->setTextSize(3); gfx->setCursor(85, 92);
+  gfx->setTextColor(cWarn()); gfx->setTextSize(3); gfx->setCursor(85, 92);
   gfx->printf("Solar Chargers  |  %.0f W", totW);
 
-  const char* names[] = {"MPPT 0", "MPPT 1", "MPPT 2"};
-  float watts[] = {victronData.pvW0, victronData.pvW1, victronData.pvW2};
-  float volts[] = {victronData.pvV0, victronData.pvV1, victronData.pvV2};
-  float kwh[]   = {victronData.pvYield0, victronData.pvYield1, victronData.pvYield2};
+  const char* names[3] = {"MPPT 0", "MPPT 1", "MPPT 2"};
+  float watts[3] = {victronData.pvW0, victronData.pvW1, victronData.pvW2};
+  float volts[3] = {victronData.pvV0, victronData.pvV1, victronData.pvV2};
+  float kwh[3]   = {victronData.pvYield0, victronData.pvYield1, victronData.pvYield2};
 
   for (int i = 0; i < 3; i++) {
     int y = 145 + i * 74;
-    gfx->fillRoundRect(85, y, 630, 62, 10, GFX_CARD);
-    gfx->setTextColor(GFX_CYAN); gfx->setTextSize(3); gfx->setCursor(105, y + 19);
+    gfx->fillRoundRect(85, y, 630, 62, 10, cInner());
+    gfx->setTextColor(cCyan()); gfx->setTextSize(3); gfx->setCursor(105, y + 19);
     gfx->print(names[i]);
-    gfx->setTextColor(GFX_WHITE); gfx->setCursor(255, y + 19);
+    gfx->setTextColor(cText()); gfx->setCursor(255, y + 19);
     gfx->printf("%.0f W", watts[i]);
-    gfx->setTextColor(GFX_GRAY); gfx->setCursor(390, y + 19);
+    gfx->setTextColor(cMuted()); gfx->setCursor(390, y + 19);
     gfx->printf("%.1f V", volts[i]);
-    gfx->setTextColor(GFX_GREEN); gfx->setCursor(535, y + 19);
+    gfx->setTextColor(cGood()); gfx->setCursor(535, y + 19);
     gfx->printf("%.2f kWh", kwh[i]);
   }
 
-  gfx->setTextColor(GFX_GREEN); gfx->setTextSize(2); gfx->setCursor(85, 396);
+  gfx->setTextColor(cGood()); gfx->setTextSize(2); gfx->setCursor(85, 396);
   gfx->printf("Combined Today: %.2f kWh", totKwh);
 
-  gfx->fillRoundRect(580, 385, 135, 44, 8, GFX_BLUE);
+  gfx->fillRoundRect(580, 385, 135, 44, 8, cBlue());
   gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(622, 399);
   gfx->print("Back");
 }
