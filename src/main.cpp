@@ -64,8 +64,8 @@ const char* TIMEZONE = "America/New_York";
 #define SCREEN_HEIGHT 480
 
 // Display objects
-Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(SCREEN_WIDTH, SCREEN_HEIGHT, DE, VSYNC, HSYNC, PCLK, R0, R1, R2, R3, R4, G0, G1, G2, G3, G4, G5, B0, B1, B2, B3, B4);
-Arduino_RGB_Display *gfx = new Arduino_RGB_Display(SCREEN_WIDTH, SCREEN_HEIGHT, rgbpanel, 0, true);
+Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE, VSYNC, HSYNC, PCLK, R0, R1, R2, R3, R4, G0, G1, G2, G3, G4, G5, B0, B1, B2, B3, B4, 0, 8, 4, 8, 0, 8, 4, 8, 1, 16000000);
+Arduino_RGB_Display *gfx = new Arduino_RGB_Display(800, 480, rgbpanel);
 
 // Touchscreen object
 TAMC_GT911 ts = TAMC_GT911(TOUCH_SDA, TOUCH_SCL, TOUCH_INT, TOUCH_RST, SCREEN_WIDTH, SCREEN_HEIGHT);
@@ -89,7 +89,7 @@ MDNSResponder mdns;
 const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=39.9526&longitude=-75.1933&hourly=temperature_2m,apparent_temperature,weathercode&daily=temperature_2m_max,temperature_2m_min,weathercode&current_weather=true&timezone=America/New_York";
 
 // JSON document for weather data
-StaticJsonDocument<2048> weatherDoc;
+JsonDocument weatherDoc;
 
 // Screen states
 enum ScreenState {
