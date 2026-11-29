@@ -12,6 +12,8 @@ struct VictronState {
   int battState = 0;
   int sysState = 0;
   float pvPower = 0.0f;
+  float pvW0 = 0.0f, pvW1 = 0.0f, pvW2 = 0.0f;
+  float pvV0 = 0.0f, pvV1 = 0.0f, pvV2 = 0.0f;
   float pvYield0 = 0.0f, pvYield1 = 0.0f, pvYield2 = 0.0f;
   float acLoads = 0.0f;
   float acOutV = 0.0f;
@@ -46,27 +48,22 @@ void victronCallback(char* topic, byte* payload, unsigned int length) {
       victronData.battPower = b["power"] | 0.0f;
       victronData.battState = b["state"] | 0;
     }
-  } else if (t.endsWith("/SystemState/State")) {
-    victronData.sysState = doc["value"] | 0;
-  } else if (t.endsWith("/Ac/Consumption/L1/Power")) {
-    victronData.acLoads = doc["value"] | 0.0f;
-  } else if (t.endsWith("/Dc/Pv/Power")) {
-    victronData.pvPower = doc["value"] | 0.0f;
-  } else if (t.endsWith("/solarcharger/0/History/Daily/0/Yield")) {
-    victronData.pvYield0 = doc["value"] | 0.0f;
-  } else if (t.endsWith("/solarcharger/1/History/Daily/0/Yield")) {
-    victronData.pvYield1 = doc["value"] | 0.0f;
-  } else if (t.endsWith("/solarcharger/2/History/Daily/0/Yield")) {
-    victronData.pvYield2 = doc["value"] | 0.0f;
-  } else if (t.endsWith("/Ac/Out/L1/V")) {
-    victronData.acOutV = doc["value"] | 0.0f;
-  } else if (t.endsWith("/Ac/Out/L1/F")) {
-    victronData.acOutF = doc["value"] | 0.0f;
-  } else if (t.endsWith("/Ac/ActiveIn/Connected")) {
-    victronData.shoreConnected = ((int)(doc["value"] | 0) == 1);
-  } else if (t.endsWith("/Ac/ActiveIn/L1/P")) {
-    victronData.shorePower = doc["value"] | 0.0f;
-  }
+  } else if (t.endsWith("/SystemState/State")) { victronData.sysState = doc["value"] | 0;
+  } else if (t.endsWith("/Ac/Consumption/L1/Power")) { victronData.acLoads = doc["value"] | 0.0f;
+  } else if (t.endsWith("/Dc/Pv/Power")) { victronData.pvPower = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/0/Yield/Power")) { victronData.pvW0 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/1/Yield/Power")) { victronData.pvW1 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/2/Yield/Power")) { victronData.pvW2 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/0/Pv/V")) { victronData.pvV0 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/1/Pv/V")) { victronData.pvV1 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/2/Pv/V")) { victronData.pvV2 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/0/History/Daily/0/Yield")) { victronData.pvYield0 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/1/History/Daily/0/Yield")) { victronData.pvYield1 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/solarcharger/2/History/Daily/0/Yield")) { victronData.pvYield2 = doc["value"] | 0.0f;
+  } else if (t.endsWith("/Ac/Out/L1/V")) { victronData.acOutV = doc["value"] | 0.0f;
+  } else if (t.endsWith("/Ac/Out/L1/F")) { victronData.acOutF = doc["value"] | 0.0f;
+  } else if (t.endsWith("/Ac/ActiveIn/Connected")) { victronData.shoreConnected = ((int)(doc["value"] | 0) == 1);
+  } else if (t.endsWith("/Ac/ActiveIn/L1/P")) { victronData.shorePower = doc["value"] | 0.0f; }
 }
 void victronInit(IPAddress ip) {
   victronMqtt.setServer(ip, 1883);
@@ -85,9 +82,9 @@ void victronLoop() {
         victronMqtt.subscribe("N/c0619ab5d729/system/0/SystemState/State");
         victronMqtt.subscribe("N/c0619ab5d729/system/0/Ac/Consumption/L1/Power");
         victronMqtt.subscribe("N/c0619ab5d729/system/0/Dc/Pv/Power");
-        victronMqtt.subscribe("N/c0619ab5d729/solarcharger/0/History/Daily/0/Yield");
-        victronMqtt.subscribe("N/c0619ab5d729/solarcharger/1/History/Daily/0/Yield");
-        victronMqtt.subscribe("N/c0619ab5d729/solarcharger/2/History/Daily/0/Yield");
+        victronMqtt.subscribe("N/c0619ab5d729/solarcharger/+/Yield/Power");
+        victronMqtt.subscribe("N/c0619ab5d729/solarcharger/+/Pv/V");
+        victronMqtt.subscribe("N/c0619ab5d729/solarcharger/+/History/Daily/0/Yield");
         victronMqtt.subscribe("N/c0619ab5d729/vebus/276/Ac/Out/L1/V");
         victronMqtt.subscribe("N/c0619ab5d729/vebus/276/Ac/Out/L1/F");
         victronMqtt.subscribe("N/c0619ab5d729/vebus/276/Ac/ActiveIn/Connected");
