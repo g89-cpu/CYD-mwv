@@ -1,11 +1,10 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ESPmDNS.h>
-#include <GFX.h>
+#include <Arduino_GFX_Library.h>
 #include <TAMC_GT911.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
-#include <PubSubClient.h>
 
 // Display pins
 #define DE 40
@@ -50,11 +49,12 @@ const char* TIMEZONE = "America/New_York";
 #define SCREEN_WIDTH 800
 #define SCREEN_HEIGHT 480
 
-// Display object
-Arduino_ESP32RGBPanel display(SCREEN_WIDTH, SCREEN_HEIGHT, DE, VSYNC, HSYNC, PCLK, R0, R1, R2, R3, R4, G0, G1, G2, G3, G4, G5, B0, B1, B2, B3, B4);
+// Display objects
+Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(SCREEN_WIDTH, SCREEN_HEIGHT, DE, VSYNC, HSYNC, PCLK, R0, R1, R2, R3, R4, G0, G1, G2, G3, G4, G5, B0, B1, B2, B3, B4);
+Arduino_RGB_Display *gfx = new Arduino_RGB_Display(SCREEN_WIDTH, SCREEN_HEIGHT, rgbpanel, 0, true);
 
 // Touchscreen object
-TAMC_GT911 touchscreen(TOUCH_SDA, TOUCH_SCL, TOUCH_INT, TOUCH_RST);
+TAMC_GT911 ts = TAMC_GT911(TOUCH_SDA, TOUCH_SCL, TOUCH_INT, TOUCH_RST, SCREEN_WIDTH, SCREEN_HEIGHT);
 
 // Backlight PWM channel and frequency
 const int BACKLIGHT_CHANNEL = 0;
@@ -77,17 +77,26 @@ const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=3
 // JSON document for weather data
 StaticJsonDocument<2048> weatherDoc;
 
+// Screen states
+enum ScreenState {
+  SCREEN_MUSIC,
+  SCREEN_WEATHER,
+  SCREEN_VICTRON
+};
+
+ScreenState currentScreen = SCREEN_WEATHER;
+
 void setup() {
   // Initialize serial communication
   Serial.begin(115200);
 
   // Initialize display
-  display.begin();
-  display.setRotation(1);
-  display.fillScreen(GFX_BLACK);
+  rgbpanel->begin();
+  rgbpanel->setRotation(1);
+  rgbpanel->fillScreen(GFX_BLACK);
 
   // Initialize touchscreen
-  touchscreen.begin();
+  ts.begin();
 
   // Initialize backlight PWM
   ledcSetup(BACKLIGHT_CHANNEL, BACKLIGHT_FREQ, BACKLIGHT_RESOLUTION);
@@ -109,7 +118,7 @@ void setup() {
   Serial.println("MDNS responder started");
 
   // Set NTP time
-  configTime(0, 0, NTP_SERVER);
+  configTzTime(TIMEZONE, NTP_SERVER);
   while (!getLocalTime(&timeinfo)) {
     delay(1000);
     Serial.println("Waiting for NTP time sync...");
@@ -134,22 +143,22 @@ void setup() {
   }
 
   // Build top navigation bar
-  display.fillRect(0, 0, SCREEN_WIDTH, 40, GFX_BLACK);
-  display.setTextColor(GFX_WHITE);
-  display.setTextSize(2);
+  gfx->fillRect(0, 0, SCREEN_WIDTH, 40, GFX_BLACK);
+  gfx->setTextColor(GFX_WHITE);
+  gfx->setTextSize(2);
 
-  display.setCursor(10, 10);
-  display.print("Music");
+  gfx->setCursor(10, 10);
+  gfx->print("Music");
 
-  display.setCursor(300, 10);
-  display.print("Weather");
+  gfx->setCursor(300, 10);
+  gfx->print("Weather");
 
-  display.setCursor(600, 10);
-  display.print("Victron");
+  gfx->setCursor(600, 10);
+  gfx->print("Victron");
 
   // Display NTP clock
-  display.setCursor(10, 30);
-  display.print(ctime(&timeinfo));
+  gfx->setCursor(10, 30);
+  gfx->print(ctime(&timeinfo));
 
   // Fetch weather data
   fetchWeatherData();
@@ -158,8 +167,8 @@ void setup() {
 void loop() {
   // Update NTP time
   if (getLocalTime(&timeinfo)) {
-    display.setCursor(10, 30);
-    display.print(ctime(&timeinfo));
+    gfx->setCursor(10, 30);
+    gfx->print(ctime(&timeinfo));
   }
 
   // Update backlight brightness based on time
@@ -170,25 +179,21 @@ void loop() {
   ledcWrite(BACKLIGHT_CHANNEL, brightness);
 
   // Handle touchscreen input
-  if (touchscreen.touched()) {
-    TS_Point p = touchscreen.getPoint();
+  if (ts.touched()) {
+    TS_Point p = ts.getPoint();
     if (p.z > 100) {
       if (p.x < 300) {
         // Music tab
-        display.fillScreen(GFX_BLACK);
-        display.setCursor(10, 10);
-        display.print("SCREEN_MUSIC");
+        currentScreen = SCREEN_MUSIC;
+        displayScreen();
       } else if (p.x < 600) {
         // Weather tab
-        display.fillScreen(GFX_BLACK);
-        display.setCursor(10, 10);
-        display.print("SCREEN_WEATHER");
-        displayWeather();
+        currentScreen = SCREEN_WEATHER;
+        displayScreen();
       } else {
         // Victron tab
-        display.fillScreen(GFX_BLACK);
-        display.setCursor(10, 10);
-        display.print("SCREEN_VICTRON");
+        currentScreen = SCREEN_VICTRON;
+        displayScreen();
       }
     }
   }
@@ -222,47 +227,70 @@ void fetchWeatherData() {
     }
   }
 
-  DynamicJsonDocument doc(2048);
-  DeserializationError error = deserializeJson(doc, client);
+  DeserializationError error = deserializeJson(weatherDoc, client);
   if (error) {
     Serial.print("deserializeJson() failed: ");
     Serial.println(error.c_str());
     return;
   }
-
-  weatherDoc = doc;
 }
 
-void displayWeather() {
-  display.fillRect(0, 40, SCREEN_WIDTH, SCREEN_HEIGHT - 40, GFX_BLACK);
-  display.setTextColor(GFX_WHITE);
-  display.setTextSize(2);
+void displayScreen() {
+  switch (currentScreen) {
+    case SCREEN_MUSIC:
+      displayMusicScreen();
+      break;
+    case SCREEN_WEATHER:
+      displayWeatherScreen();
+      break;
+    case SCREEN_VICTRON:
+      displayVictronScreen();
+      break;
+  }
+}
+
+void displayMusicScreen() {
+  gfx->fillScreen(GFX_BLACK);
+  gfx->setCursor(10, 10);
+  gfx->print("SCREEN_MUSIC");
+}
+
+void displayWeatherScreen() {
+  gfx->fillScreen(GFX_BLACK);
+  gfx->setTextColor(GFX_WHITE);
+  gfx->setTextSize(2);
 
   // Display current weather
-  display.setCursor(10, 50);
-  display.print("Current Temp: ");
-  display.print(weatherDoc["current_weather"]["temperature"]);
-  display.print(" C");
+  gfx->setCursor(10, 50);
+  gfx->print("Current Temp: ");
+  gfx->print(weatherDoc["current_weather"]["temperature"]);
+  gfx->print(" C");
 
-  display.setCursor(10, 70);
-  display.print("Feels Like: ");
-  display.print(weatherDoc["current_weather"]["apparent_temperature"]);
-  display.print(" C");
+  gfx->setCursor(10, 70);
+  gfx->print("Feels Like: ");
+  gfx->print(weatherDoc["current_weather"]["apparent_temperature"]);
+  gfx->print(" C");
 
-  display.setCursor(10, 90);
-  display.print("Condition: ");
-  display.print(weatherDoc["current_weather"]["weathercode"]);
+  gfx->setCursor(10, 90);
+  gfx->print("Condition: ");
+  gfx->print(weatherDoc["current_weather"]["weathercode"]);
 
   // Display hourly forecast
   for (int i = 0; i < 5; i++) {
-    display.setCursor(10 + i * 160, 120);
-    display.print("Hour: ");
-    display.print(weatherDoc["hourly"]["time"][i]);
-    display.print("\nTemp: ");
-    display.print(weatherDoc["hourly"]["temperature_2m"][i]);
-    display.print(" C\nFeels: ");
-    display.print(weatherDoc["hourly"]["apparent_temperature"][i]);
-    display.print(" C\nCond: ");
-    display.print(weatherDoc["hourly"]["weathercode"][i]);
+    gfx->setCursor(10 + i * 160, 120);
+    gfx->print("Hour: ");
+    gfx->print(weatherDoc["hourly"]["time"][i]);
+    gfx->print("\nTemp: ");
+    gfx->print(weatherDoc["hourly"]["temperature_2m"][i]);
+    gfx->print(" C\nFeels: ");
+    gfx->print(weatherDoc["hourly"]["apparent_temperature"][i]);
+    gfx->print(" C\nCond: ");
+    gfx->print(weatherDoc["hourly"]["weathercode"][i]);
   }
+}
+
+void displayVictronScreen() {
+  gfx->fillScreen(GFX_BLACK);
+  gfx->setCursor(10, 10);
+  gfx->print("SCREEN_VICTRON");
 }
