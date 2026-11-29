@@ -1,26 +1,24 @@
 #include <Arduino.h>
+#include "secrets.h"
 #include <WiFi.h>
 #include <ESPmDNS.h>
-#include <Arduino_GFX_Library.h>
-
-#ifndef GFX_BLACK
-#define GFX_BLACK   0x0000
-#define GFX_WHITE   0xFFFF
-#define GFX_RED     0xF800
-#define GFX_GREEN   0x07E0
-#define GFX_BLUE    0x001F
-#define GFX_CYAN    0x07FF
-#define GFX_MAGENTA 0xF81F
-#define GFX_YELLOW  0xFFE0
-#define GFX_ORANGE  0xFD20
-#define GFX_GRAY    0x8410
-#endif
-
-#include <TAMC_GT911.h>
+#include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include <Arduino_GFX_Library.h>
+#include <TAMC_GT911.h>
 #include <ArduinoJson.h>
-
-// Display pins
+#include "yas209.h"
+#include "victron.h"
+#define GFX_BLACK 0x0000
+#define GFX_WHITE 0xFFFF
+#define GFX_RED 0xF800
+#define GFX_GREEN 0x07E0
+#define GFX_BLUE 0x001F
+#define GFX_CYAN 0x07FF
+#define GFX_YELLOW 0xFFE0
+#define GFX_GRAY 0x8410
+#define GFX_DARK 0x18E3
+#define GFX_CARD 0x2124
 #define DE 40
 #define VSYNC 41
 #define HSYNC 39
@@ -41,270 +39,238 @@
 #define B2 46
 #define B3 9
 #define B4 1
-
-// Touchscreen pins
 #define TOUCH_SDA 19
 #define TOUCH_SCL 20
 #define TOUCH_INT -1
 #define TOUCH_RST 38
-
-// Backlight pin
 #define BACKLIGHT_PIN 2
-
-// Wi-Fi credentials
-const char* WIFI_SSID = "YOUR_WIFI";
-const char* WIFI_PASS = "YOUR_PASS";
-
-// NTP server and timezone
-const char* NTP_SERVER = "pool.ntp.org";
-const char* TIMEZONE = "America/New_York";
-
-// Display dimensions
 #define SCREEN_WIDTH 800
 #define SCREEN_HEIGHT 480
-
-// Display objects
-Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE, VSYNC, HSYNC, PCLK, R0, R1, R2, R3, R4, G0, G1, G2, G3, G4, G5, B0, B1, B2, B3, B4, 0, 8, 4, 8, 0, 8, 4, 8, 1, 16000000);
-Arduino_RGB_Display *gfx = new Arduino_RGB_Display(800, 480, rgbpanel);
-
-// Touchscreen object
+const char* NTP_SERVER = "pool.ntp.org";
+const char* TIMEZONE = "America/New_York";
+Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE,VSYNC,HSYNC,PCLK,R0,R1,R2,R3,R4,G0,G1,G2,G3,G4,G5,B0,B1,B2,B3,B4,0,8,4,8,0,8,4,8,1,16000000);
+Arduino_RGB_Display *gfx = new Arduino_RGB_Display(SCREEN_WIDTH, SCREEN_HEIGHT, rgbpanel);
 TAMC_GT911 ts = TAMC_GT911(TOUCH_SDA, TOUCH_SCL, TOUCH_INT, TOUCH_RST, SCREEN_WIDTH, SCREEN_HEIGHT);
-
-// Backlight PWM channel and frequency
-const int BACKLIGHT_CHANNEL = 0;
-const int BACKLIGHT_FREQ = 5000;
-const int BACKLIGHT_RESOLUTION = 8;
-
-// NTP time variables
-time_t now;
-struct tm timeinfo;
-
-// Wi-Fi client
-WiFiClient wifiClient;
-
-// MDNS client
-MDNSResponder mdns;
-
-// Open-Meteo API endpoint
-const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=39.9526&longitude=-75.1933&hourly=temperature_2m,apparent_temperature,weathercode&daily=temperature_2m_max,temperature_2m_min,weathercode&current_weather=true&timezone=America/New_York";
-
-// JSON document for weather data
-JsonDocument weatherDoc;
-
-// Screen states
-enum ScreenState {
-  SCREEN_MUSIC,
-  SCREEN_WEATHER,
-  SCREEN_VICTRON
-};
-
+const char* WEATHER_API_URL = "https://open-meteo.com";
+JsonDocument weatherDoc; bool weatherLoaded = false;
+enum ScreenState { SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON };
 ScreenState currentScreen = SCREEN_WEATHER;
-
-void setup() {
-  // Initialize serial communication
-  Serial.begin(115200);
-
-  // Initialize display
-  rgbpanel->begin();
-  rgbpanel->setRotation(1);
-  rgbpanel->fillScreen(GFX_BLACK);
-
-  // Initialize touchscreen
-  ts.begin();
-
-  // Initialize backlight PWM
-  ledcSetup(BACKLIGHT_CHANNEL, BACKLIGHT_FREQ, BACKLIGHT_RESOLUTION);
-  ledcAttachPin(BACKLIGHT_PIN, BACKLIGHT_CHANNEL);
-
-  // Connect to Wi-Fi
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(1000);
-    Serial.println("Connecting to WiFi...");
-  }
-  Serial.println("Connected to WiFi");
-
-  // Start MDNS
-  if (!mdns.begin("esp32-display")) {
-    Serial.println("Error setting up MDNS responder!");
-    while (1);
-  }
-  Serial.println("MDNS responder started");
-
-  // Set NTP time
-  configTzTime(TIMEZONE, NTP_SERVER);
-  while (!getLocalTime(&timeinfo)) {
-    delay(1000);
-    Serial.println("Waiting for NTP time sync...");
-  }
-  Serial.println("NTP time synced");
-
-  // Resolve hostnames
-  IPAddress soundBarIP;
-  if (mdns.queryHost("SoundBarSetup_XXXX", soundBarIP)) {
-    Serial.print("SoundBarSetup_XXXX IP: ");
-    Serial.println(soundBarIP);
-  } else {
-    Serial.println("SoundBarSetup_XXXX not found, using default IP");
-  }
-
-  IPAddress victronIP;
-  if (mdns.queryHost("venus", victronIP)) {
-    Serial.print("venus IP: ");
-    Serial.println(victronIP);
-  } else {
-    Serial.println("venus not found, using default IP");
-  }
-
-  // Build top navigation bar
-  gfx->fillRect(0, 0, SCREEN_WIDTH, 40, GFX_BLACK);
-  gfx->setTextColor(GFX_WHITE);
-  gfx->setTextSize(2);
-
-  gfx->setCursor(10, 10);
-  gfx->print("Music");
-
-  gfx->setCursor(300, 10);
-  gfx->print("Weather");
-
-  gfx->setCursor(600, 10);
-  gfx->print("Victron");
-
-  // Display NTP clock
-  gfx->setCursor(10, 30);
-  gfx->print(ctime(&timeinfo));
-
-  // Fetch weather data
-  fetchWeatherData();
+bool manualScreenLock = false; bool showDailyForecast = false; int inspectCol = -1;
+IPAddress soundBarIP(192, 168, 12, 223); IPAddress victronIP(192, 168, 12, 97);
+YasState yas; struct tm timeinfo;
+unsigned long lastClockDraw = 0, lastWeatherFetch = 0, lastYasPoll = 0, lastVictronDraw = 0, lastTouchMs = 0, stoppedSinceMs = 0;
+int touchStartY = -1;
+void fetchWeatherData(); void drawTopBar(); void displayScreen();
+void displayMusicScreen(); void displayWeatherScreen(); void displayInspectCard(int col); void displayVictronScreen();
+const char* wmoToText(int code) {
+  if (code == 0) return "Clear"; if (code <= 3) return "Partly Cloudy"; if (code <= 48) return "Fog";
+  if (code <= 57) return "Drizzle"; if (code <= 67) return "Rain"; if (code <= 77) return "Snow";
+  if (code <= 82) return "Showers"; if (code <= 86) return "Snow Showers"; return "Thunderstorm";
 }
-
+void setup() {
+  Serial.begin(115200); ledcAttach(BACKLIGHT_PIN, 5000, 8); ledcWrite(BACKLIGHT_PIN, 255);
+  gfx->begin(); gfx->setRotation(0); gfx->fillScreen(GFX_BLACK);
+  ts.begin(); ts.setRotation(ROTATION_INVERTED);
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(20, 20); gfx->print("Connecting to Wi-Fi...");
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print("."); }
+  if (MDNS.begin("esp32-display")) {
+    IPAddress r;
+    if (MDNS.queryHost("SoundBarSetup_XXXX", r)) soundBarIP = r;
+    if (MDNS.queryHost("venus", r)) victronIP = r;
+  }
+  configTzTime(TIMEZONE, NTP_SERVER); getLocalTime(&timeinfo);
+  victronInit(victronIP); yasPoll(soundBarIP, yas); fetchWeatherData();
+  lastWeatherFetch = lastYasPoll = millis(); displayScreen();
+}
 void loop() {
-  // Update NTP time
-  if (getLocalTime(&timeinfo)) {
-    gfx->setCursor(10, 30);
-    gfx->print(ctime(&timeinfo));
+  unsigned long nowMs = millis();
+  victronLoop();
+  if (nowMs - lastClockDraw >= 1000) {
+    lastClockDraw = nowMs;
+    if (getLocalTime(&timeinfo)) {
+      ledcWrite(BACKLIGHT_PIN, (timeinfo.tm_hour >= 22 || timeinfo.tm_hour < 7) ? 64 : 255);
+      drawTopBar();
+    }
   }
-
-  // Update backlight brightness based on time
-  int brightness = 255;
-  if (timeinfo.tm_hour >= 22 || timeinfo.tm_hour < 7) {
-    brightness = 128;
+  if (nowMs - lastYasPoll >= 2500) {
+    lastYasPoll = nowMs;
+    String prevTitle = yas.title, prevState = yas.transportState; int prevVol = yas.volume;
+    yasPoll(soundBarIP, yas);
+    bool activeStream = (yas.transportState == "PLAYING" && yas.isWifiStream);
+    if (activeStream) {
+      stoppedSinceMs = 0;
+      if (!manualScreenLock && currentScreen != SCREEN_MUSIC) { currentScreen = SCREEN_MUSIC; displayScreen(); }
+    } else {
+      if (stoppedSinceMs == 0) stoppedSinceMs = nowMs;
+      if (!manualScreenLock && currentScreen == SCREEN_MUSIC && (nowMs - stoppedSinceMs >= 15000UL)) { currentScreen = SCREEN_WEATHER; displayScreen(); }
+    }
+    if (currentScreen == SCREEN_MUSIC && (yas.title != prevTitle || yas.transportState != prevState || yas.volume != prevVol)) displayMusicScreen();
   }
-  ledcWrite(BACKLIGHT_CHANNEL, brightness);
-
-  // Handle touchscreen input
-  if (ts.touched()) {
-    TS_Point p = ts.getPoint();
-    if (p.z > 100) {
-      if (p.x < 300) {
-        // Music tab
-        currentScreen = SCREEN_MUSIC;
-        displayScreen();
-      } else if (p.x < 600) {
-        // Weather tab
-        currentScreen = SCREEN_WEATHER;
-        displayScreen();
-      } else {
-        // Victron tab
-        currentScreen = SCREEN_VICTRON;
-        displayScreen();
+  if (currentScreen == SCREEN_VICTRON && nowMs - lastVictronDraw >= 1500) { lastVictronDraw = nowMs; displayVictronScreen(); }
+  if (nowMs - lastWeatherFetch >= 900000UL) {
+    lastWeatherFetch = nowMs; fetchWeatherData();
+    if (currentScreen == SCREEN_WEATHER && inspectCol == -1) displayWeatherScreen();
+  }
+  ts.read();
+  if (ts.isTouched) {
+    TP_Point p = *ts.points;
+    if (touchStartY < 0) touchStartY = p.y;
+    if (nowMs - lastTouchMs > 280) {
+      if (p.y < 52) {
+        inspectCol = -1; manualScreenLock = true;
+        if (p.x >= 440 && p.x < 560) { currentScreen = SCREEN_MUSIC; displayScreen(); }
+        else if (p.x >= 560 && p.x < 680) { currentScreen = SCREEN_WEATHER; manualScreenLock = false; displayScreen(); }
+        else if (p.x >= 680) { currentScreen = SCREEN_VICTRON; displayScreen(); }
+        lastTouchMs = nowMs;
+      } else if (currentScreen == SCREEN_MUSIC && p.y >= 340 && p.y <= 440) {
+        if (p.x >= 30 && p.x < 195) { yasSetVolume(soundBarIP, yas.volume - 4); yas.volume = max(0, yas.volume - 4); displayMusicScreen(); }
+        else if (p.x >= 215 && p.x < 395) { yasAction(soundBarIP, (yas.transportState == "PLAYING") ? "Pause" : "Play"); lastYasPoll = 0; }
+        else if (p.x >= 415 && p.x < 585) { yasAction(soundBarIP, "Next"); lastYasPoll = 0; }
+        else if (p.x >= 605 && p.x < 770) { yasSetVolume(soundBarIP, yas.volume + 4); yas.volume = min(100, yas.volume + 4); displayMusicScreen(); }
+        lastTouchMs = nowMs;
+      } else if (currentScreen == SCREEN_WEATHER) {
+        if (inspectCol >= 0) { inspectCol = -1; displayWeatherScreen(); lastTouchMs = nowMs; }
+        else if (p.y >= 55 && p.y < 155 && p.x >= 630) { showDailyForecast = !showDailyForecast; displayWeatherScreen(); lastTouchMs = nowMs; }
+        else if (p.y >= 165) { inspectCol = constrain(p.x / 160, 0, 4); displayInspectCard(inspectCol); lastTouchMs = nowMs; }
       }
     }
+  } else {
+    if (touchStartY >= 0 && currentScreen == SCREEN_WEATHER && inspectCol < 0) {
+      TP_Point p = *ts.points;
+      if (abs((int)p.y - touchStartY) > 60) { showDailyForecast = !showDailyForecast; displayWeatherScreen(); lastTouchMs = nowMs; }
+    }
+    touchStartY = -1;
   }
 }
-
 void fetchWeatherData() {
-  WiFiClientSecure client;
-  client.setInsecure();
-  if (!client.connect("api.open-meteo.com", 443)) {
-    Serial.println("Connection to Open-Meteo failed");
-    return;
-  }
-
-  client.print(String("GET ") + WEATHER_API_URL + " HTTP/1.1\r\n" +
-               "Host: api.open-meteo.com\r\n" +
-               "Connection: close\r\n\r\n");
-
-  unsigned long timeout = millis();
-  while (client.available() == 0) {
-    if (millis() - timeout > 5000) {
-      Serial.println("Client Timeout !");
-      client.stop();
-      return;
-    }
-  }
-
-  while (client.available()) {
-    String line = client.readStringUntil('\r');
-    if (line == "\r") {
-      break;
-    }
-  }
-
-  DeserializationError error = deserializeJson(weatherDoc, client);
-  if (error) {
-    Serial.print("deserializeJson() failed: ");
-    Serial.println(error.c_str());
-    return;
+  WiFiClientSecure client; client.setInsecure(); HTTPClient http;
+  if (http.begin(client, WEATHER_API_URL)) {
+    if (http.GET() == HTTP_CODE_OK && !deserializeJson(weatherDoc, http.getString())) weatherLoaded = true;
+    http.end();
   }
 }
-
+void drawTopBar() {
+  gfx->fillRect(0, 0, SCREEN_WIDTH, 50, GFX_DARK);
+  gfx->setTextSize(2); gfx->setTextColor(GFX_WHITE); gfx->setCursor(16, 17);
+  char timeBuf[32];
+  strftime(timeBuf, sizeof(timeBuf), "%a %I:%M:%S %p", &timeinfo);
+  gfx->print(timeBuf);
+  const char* labels[] = {"Music", "Weather", "Victron"};
+  ScreenState states[] = {SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON};
+  for (int i = 0; i < 3; i++) {
+    int bx = 445 + i * 116;
+    gfx->fillRoundRect(bx, 8, 110, 34, 6, (currentScreen == states[i]) ? GFX_BLUE : GFX_CARD);
+    gfx->setTextColor(GFX_WHITE); gfx->setCursor(bx + 14, 17); gfx->print(labels[i]);
+  }
+}
 void displayScreen() {
-  switch (currentScreen) {
-    case SCREEN_MUSIC:
-      displayMusicScreen();
-      break;
-    case SCREEN_WEATHER:
-      displayWeatherScreen();
-      break;
-    case SCREEN_VICTRON:
-      displayVictronScreen();
-      break;
-  }
+  gfx->fillScreen(GFX_BLACK); drawTopBar();
+  if (currentScreen == SCREEN_MUSIC) displayMusicScreen();
+  else if (currentScreen == SCREEN_WEATHER) displayWeatherScreen();
+  else displayVictronScreen();
 }
-
 void displayMusicScreen() {
-  gfx->fillScreen(GFX_BLACK);
-  gfx->setCursor(10, 10);
-  gfx->print("SCREEN_MUSIC");
-}
-
-void displayWeatherScreen() {
-  gfx->fillScreen(GFX_BLACK);
-  gfx->setTextColor(GFX_WHITE);
-  gfx->setTextSize(2);
-
-  // Display current weather
-  gfx->setCursor(10, 50);
-  gfx->print("Current Temp: ");
-  gfx->print(weatherDoc["current_weather"]["temperature"]);
-  gfx->print(" C");
-
-  gfx->setCursor(10, 70);
-  gfx->print("Feels Like: ");
-  gfx->print(weatherDoc["current_weather"]["apparent_temperature"]);
-  gfx->print(" C");
-
-  gfx->setCursor(10, 90);
-  gfx->print("Condition: ");
-  gfx->print(weatherDoc["current_weather"]["weathercode"]);
-
-  // Display hourly forecast
-  for (int i = 0; i < 5; i++) {
-    gfx->setCursor(10 + i * 160, 120);
-    gfx->print("Hour: ");
-    gfx->print(weatherDoc["hourly"]["time"][i]);
-    gfx->print("\nTemp: ");
-    gfx->print(weatherDoc["hourly"]["temperature_2m"][i]);
-    gfx->print(" C\nFeels: ");
-    gfx->print(weatherDoc["hourly"]["apparent_temperature"][i]);
-    gfx->print(" C\nCond: ");
-    gfx->print(weatherDoc["hourly"]["weathercode"][i]);
+  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
+  gfx->fillRoundRect(30, 70, 740, 175, 12, GFX_CARD);
+  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(52, 88);
+  gfx->printf("YAMAHA YAS-209  |  %s", yas.transportState.c_str());
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(52, 128);
+  gfx->print(yas.title.substring(0, 36));
+  gfx->setTextColor(GFX_GRAY); gfx->setTextSize(2); gfx->setCursor(52, 180);
+  gfx->print(yas.artist.substring(0, 54));
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(30, 272);
+  gfx->printf("Volume: %d%%", yas.volume);
+  gfx->fillRoundRect(180, 268, 590, 26, 8, GFX_DARK);
+  int barW = map(constrain(yas.volume, 0, 100), 0, 100, 0, 590);
+  if (barW > 0) gfx->fillRoundRect(180, 268, barW, 26, 8, GFX_BLUE);
+  const char* btns[] = {"Vol -", (yas.transportState == "PLAYING") ? "Pause" : "Play", "Next", "Vol +"};
+  int bx[] = {30, 215, 415, 605}, bw[] = {165, 180, 170, 165};
+  for (int i = 0; i < 4; i++) {
+    gfx->fillRoundRect(bx[i], 340, bw[i], 95, 12, (i == 1) ? GFX_BLUE : GFX_CARD);
+    gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(bx[i] + 36, 376); gfx->print(btns[i]);
   }
 }
-
+void displayWeatherScreen() {
+  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
+  if (!weatherLoaded) { gfx->setTextColor(GFX_YELLOW); gfx->setTextSize(2); gfx->setCursor(30, 100); gfx->print("Loading weather..."); return; }
+  float curTemp = weatherDoc["current"]["temperature_2m"] | 0.0f;
+  float feelsLike = weatherDoc["current"]["apparent_temperature"] | 0.0f;
+  int curCode = weatherDoc["current"]["weather_code"] | 0;
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(20, 70); gfx->printf("%.0f F", curTemp);
+  gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); gfx->setCursor(165, 72); gfx->print(wmoToText(curCode));
+  gfx->setTextColor(GFX_GRAY); gfx->setCursor(165, 98); gfx->printf("Feels like %.0f F | Southampton, NJ", feelsLike);
+  gfx->fillRoundRect(635, 66, 145, 42, 8, GFX_CARD); gfx->setTextColor(GFX_WHITE); gfx->setCursor(652, 79);
+  gfx->print(showDailyForecast ? "Show Hourly" : "Show 5-Day");
+  int startHourIdx = max(0, timeinfo.tm_hour + 1);
+  for (int i = 0; i < 5; i++) {
+    int x = i * 160 + 6;
+    gfx->fillRoundRect(x, 165, 148, 300, 10, GFX_CARD); gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2);
+    if (!showDailyForecast) {
+      int idx = startHourIdx + i;
+      const char* tStr = weatherDoc["hourly"]["time"][idx] | "00:00";
+      gfx->setCursor(x + 14, 185); gfx->print((strlen(tStr) >= 16) ? (tStr + 11) : tStr);
+      gfx->setTextSize(3); gfx->setCursor(x + 14, 235); gfx->printf("%.0f F", (float)(weatherDoc["hourly"]["temperature_2m"][idx] | 0.0f));
+      gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); gfx->setCursor(x + 14, 290); gfx->print(wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
+      gfx->setTextColor(GFX_YELLOW); gfx->setCursor(x + 14, 345); gfx->printf("Rain: %d%%", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0));
+    } else {
+      const char* dStr = weatherDoc["daily"]["time"][i] | "2026-01-01";
+      gfx->setCursor(x + 14, 185); gfx->print((strlen(dStr) >= 10) ? (dStr + 5) : dStr);
+      gfx->setTextSize(3); gfx->setCursor(x + 14, 230); gfx->printf("H:%.0f", (float)(weatherDoc["daily"]["temperature_2m_max"][i] | 0.0f));
+      gfx->setTextColor(GFX_GRAY); gfx->setCursor(x + 14, 268); gfx->printf("L:%.0f", (float)(weatherDoc["daily"]["temperature_2m_min"][i] | 0.0f));
+      gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); gfx->setCursor(x + 14, 315); gfx->print(wmoToText(weatherDoc["daily"]["weather_code"][i] | 0));
+      gfx->setTextColor(GFX_YELLOW); gfx->setCursor(x + 14, 360); gfx->printf("Prec: %d%%", (int)(weatherDoc["daily"]["precipitation_probability_max"][i] | 0));
+    }
+    gfx->setTextSize(1); gfx->setTextColor(GFX_GRAY); gfx->setCursor(x + 14, 440); gfx->print("Tap for details");
+  }
+}
+void displayInspectCard(int col) {
+  gfx->fillRoundRect(60, 70, 680, 380, 14, GFX_DARK); gfx->drawRoundRect(60, 70, 680, 380, 14, GFX_CYAN);
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(90, 95);
+  if (!showDailyForecast) {
+    int idx = max(0, timeinfo.tm_hour + 1) + col;
+    const char* tStr = weatherDoc["hourly"]["time"][idx] | "";
+    gfx->printf("Hourly Detail: %s", (strlen(tStr) >= 16) ? (tStr + 11) : tStr);
+    gfx->setTextSize(2);
+    gfx->setCursor(90, 155); gfx->printf("Condition: %s", wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
+    gfx->setCursor(90, 195); gfx->printf("Temp: %.1f F  (Feels Like: %.1f F)", (float)(weatherDoc["hourly"]["temperature_2m"][idx] | 0.0f), (float)(weatherDoc["hourly"]["apparent_temperature"][idx] | 0.0f));
+    gfx->setCursor(90, 235); gfx->printf("Precip Chance: %d%%  (Expected: %.2f in)", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0), (float)(weatherDoc["hourly"]["precipitation"][idx] | 0.0f));
+    gfx->setCursor(90, 275); gfx->printf("Wind Speed: %.1f mph", (float)(weatherDoc["hourly"]["wind_speed_10m"][idx] | 0.0f));
+    gfx->setCursor(90, 315); gfx->printf("Humidity: %d%%", (int)(weatherDoc["hourly"]["relative_humidity_2m"][idx] | 0));
+  } else {
+    const char* dStr = weatherDoc["daily"]["time"][col] | "";
+    gfx->printf("Daily Detail: %s", dStr);
+    gfx->setTextSize(2);
+    gfx->setCursor(90, 155); gfx->printf("Condition: %s", wmoToText(weatherDoc["daily"]["weather_code"][col] | 0));
+    gfx->setCursor(90, 195); gfx->printf("High: %.1f F   |   Low: %.1f F", (float)(weatherDoc["daily"]["temperature_2m_max"][col] | 0.0f), (float)(weatherDoc["daily"]["temperature_2m_min"][col] | 0.0f));
+    gfx->setCursor(90, 235); gfx->printf("Precip Chance: %d%%  (Total: %.2f in)", (int)(weatherDoc["daily"]["precipitation_probability_max"][col] | 0), (float)(weatherDoc["daily"]["precipitation_sum"][col] | 0.0f));
+    gfx->setCursor(90, 275); gfx->printf("Max Wind: %.1f mph", (float)(weatherDoc["daily"]["wind_speed_10m_max"][col] | 0.0f));
+  }
+  gfx->fillRoundRect(580, 385, 130, 44, 8, GFX_BLUE); gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(615, 399); gfx->print("Back");
+}
 void displayVictronScreen() {
-  gfx->fillScreen(GFX_BLACK);
-  gfx->setCursor(10, 10);
-  gfx->print("SCREEN_VICTRON");
+  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, GFX_BLACK);
+  gfx->fillRoundRect(25, 70, 365, 385, 12, GFX_CARD);
+  gfx->setTextColor(GFX_CYAN); gfx->setTextSize(2); gfx->setCursor(45, 90);
+  gfx->print(victronData.connected ? "BATTERY (LIVE MQTT)" : "BATTERY (CONNECTING...)");
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(5); gfx->setCursor(45, 135);
+  gfx->printf("%.0f%%", victronData.soc);
+  uint16_t socCol = (victronData.soc > 50) ? GFX_GREEN : ((victronData.soc > 20) ? GFX_YELLOW : GFX_RED);
+  gfx->fillRoundRect(45, 200, 320, 28, 8, GFX_DARK);
+  int sw = map(constrain((int)victronData.soc, 0, 100), 0, 100, 0, 320);
+  if (sw > 0) gfx->fillRoundRect(45, 200, sw, 28, 8, socCol);
+  const char* stTxt = (victronData.battState == 1) ? "Charging" : ((victronData.battState == 2) ? "Discharging" : "Idle");
+  gfx->setTextSize(2); gfx->setTextColor(GFX_WHITE);
+  gfx->setCursor(45, 255); gfx->printf("Voltage: %.2f V", victronData.voltage);
+  gfx->setCursor(45, 295); gfx->printf("Current: %.1f A  (%.0f W)", victronData.current, victronData.battPower);
+  gfx->setTextColor(socCol); gfx->setCursor(45, 340); gfx->printf("State: %s", stTxt);
+  const char* titles[] = {"SOLAR PV", "AC LOADS", "GRID / SHORE"};
+  float vals[] = {victronData.pvPower, victronData.acLoads, victronData.gridPower};
+  uint16_t cols[] = {GFX_YELLOW, GFX_CYAN, GFX_GREEN};
+  for (int i = 0; i < 3; i++) {
+    int y = 70 + i * 133;
+    gfx->fillRoundRect(410, y, 365, 118, 12, GFX_CARD);
+    gfx->setTextColor(cols[i]); gfx->setTextSize(2); gfx->setCursor(430, y + 18); gfx->print(titles[i]);
+    gfx->setTextColor(GFX_WHITE); gfx->setTextSize(4); gfx->setCursor(430, y + 58); gfx->printf("%.0f W", vals[i]);
+  }
 }
