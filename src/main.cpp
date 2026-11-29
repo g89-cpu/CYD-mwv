@@ -62,6 +62,50 @@ unsigned long lastClockDraw = 0, lastWeatherFetch = 0, lastYasPoll = 0, lastVict
 int touchStartY = -1;
 void fetchWeatherData(); void drawTopBar(); void displayScreen();
 void displayMusicScreen(); void displayWeatherScreen(); void displayInspectCard(int col); void displayVictronScreen();
+String formatCardHour(const char* iso) {
+  if (!iso || strlen(iso) < 16) return String(iso ? iso : "");
+  int h = atoi(iso + 11);
+  const char* suffix = (h >= 12) ? "pm" : "am";
+  int h12 = h % 12;
+  if (h12 == 0) h12 = 12;
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%d%s", h12, suffix);
+  return String(buf);
+}
+
+String formatCardDate(const char* iso) {
+  if (!iso || strlen(iso) < 10) return String(iso ? iso : "");
+  struct tm t = {};
+  t.tm_year = atoi(iso) - 1900;
+  t.tm_mon = atoi(iso + 5) - 1;
+  t.tm_mday = atoi(iso + 8);
+  t.tm_hour = 12;
+  mktime(&t);
+  const char* days[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%s %02d/%02d", days[t.tm_wday], t.tm_mon + 1, t.tm_mday);
+  return String(buf);
+}
+
+void drawCardCond(int x, int y, const char* condStr) {
+  String cond(condStr);
+  int sp = cond.indexOf(' ');
+  if (sp > 0 && cond.length() > 10) {
+    gfx->setCursor(x, y);
+    gfx->print(cond.substring(0, sp));
+    gfx->setCursor(x, y + 22);
+    gfx->print(cond.substring(sp + 1));
+  } else if (cond.length() > 10) {
+    gfx->setCursor(x, y);
+    gfx->print(cond.substring(0, 7));
+    gfx->setCursor(x, y + 22);
+    gfx->print(cond.substring(7));
+  } else {
+    gfx->setCursor(x, y);
+    gfx->print(cond);
+  }
+}
+
 const char* wmoToText(int code) {
   if (code == 0) return "Clear"; if (code <= 3) return "Partly Cloudy"; if (code <= 48) return "Fog";
   if (code <= 57) return "Drizzle"; if (code <= 67) return "Rain"; if (code <= 77) return "Snow";
@@ -209,16 +253,16 @@ void displayWeatherScreen() {
     if (!showDailyForecast) {
       int idx = startHourIdx + i;
       const char* tStr = weatherDoc["hourly"]["time"][idx] | "00:00";
-      gfx->setCursor(x + 14, 185); gfx->print((strlen(tStr) >= 16) ? (tStr + 11) : tStr);
+      gfx->setCursor(x + 14, 185); gfx->print(formatCardHour(tStr));
       gfx->setTextSize(3); gfx->setCursor(x + 14, 235); gfx->printf("%.0f F", (float)(weatherDoc["hourly"]["temperature_2m"][idx] | 0.0f));
-      gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); gfx->setCursor(x + 14, 290); gfx->print(wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
+      gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); drawCardCond(x + 14, 290, wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
       gfx->setTextColor(GFX_YELLOW); gfx->setCursor(x + 14, 345); gfx->printf("Rain: %d%%", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0));
     } else {
       const char* dStr = weatherDoc["daily"]["time"][i] | "2026-01-01";
-      gfx->setCursor(x + 14, 185); gfx->print((strlen(dStr) >= 10) ? (dStr + 5) : dStr);
+      gfx->setCursor(x + 14, 185); gfx->print(formatCardDate(dStr));
       gfx->setTextSize(3); gfx->setCursor(x + 14, 230); gfx->printf("H:%.0f", (float)(weatherDoc["daily"]["temperature_2m_max"][i] | 0.0f));
       gfx->setTextColor(GFX_GRAY); gfx->setCursor(x + 14, 268); gfx->printf("L:%.0f", (float)(weatherDoc["daily"]["temperature_2m_min"][i] | 0.0f));
-      gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); gfx->setCursor(x + 14, 315); gfx->print(wmoToText(weatherDoc["daily"]["weather_code"][i] | 0));
+      gfx->setTextSize(2); gfx->setTextColor(GFX_CYAN); drawCardCond(x + 14, 315, wmoToText(weatherDoc["daily"]["weather_code"][i] | 0));
       gfx->setTextColor(GFX_YELLOW); gfx->setCursor(x + 14, 360); gfx->printf("Prec: %d%%", (int)(weatherDoc["daily"]["precipitation_probability_max"][i] | 0));
     }
     gfx->setTextSize(1); gfx->setTextColor(GFX_GRAY); gfx->setCursor(x + 14, 440); gfx->print("Tap for details");
@@ -226,25 +270,23 @@ void displayWeatherScreen() {
 }
 void displayInspectCard(int col) {
   gfx->fillRoundRect(60, 70, 680, 380, 14, GFX_DARK); gfx->drawRoundRect(60, 70, 680, 380, 14, GFX_CYAN);
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(90, 95);
+  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(3); gfx->setCursor(85, 92);
   if (!showDailyForecast) {
     int idx = max(0, timeinfo.tm_hour + 1) + col;
     const char* tStr = weatherDoc["hourly"]["time"][idx] | "";
-    gfx->printf("Hourly Detail: %s", (strlen(tStr) >= 16) ? (tStr + 11) : tStr);
-    gfx->setTextSize(2);
-    gfx->setCursor(90, 155); gfx->printf("Condition: %s", wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
-    gfx->setCursor(90, 195); gfx->printf("Temp: %.1f F  (Feels Like: %.1f F)", (float)(weatherDoc["hourly"]["temperature_2m"][idx] | 0.0f), (float)(weatherDoc["hourly"]["apparent_temperature"][idx] | 0.0f));
-    gfx->setCursor(90, 235); gfx->printf("Precip Chance: %d%%  (Expected: %.2f in)", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0), (float)(weatherDoc["hourly"]["precipitation"][idx] | 0.0f));
-    gfx->setCursor(90, 275); gfx->printf("Wind Speed: %.1f mph", (float)(weatherDoc["hourly"]["wind_speed_10m"][idx] | 0.0f));
-    gfx->setCursor(90, 315); gfx->printf("Humidity: %d%%", (int)(weatherDoc["hourly"]["relative_humidity_2m"][idx] | 0));
+    gfx->printf("Hourly Detail: %s", formatCardHour(tStr).c_str());
+    gfx->setTextColor(GFX_CYAN); gfx->setCursor(85, 148); gfx->printf("Condition: %s", wmoToText(weatherDoc["hourly"]["weather_code"][idx] | 0));
+    gfx->setTextColor(GFX_WHITE); gfx->setCursor(85, 194); gfx->printf("Temp: %.1f F (Feels: %.1f F)", (float)(weatherDoc["hourly"]["temperature_2m"][idx] | 0.0f), (float)(weatherDoc["hourly"]["apparent_temperature"][idx] | 0.0f));
+    gfx->setTextColor(GFX_YELLOW); gfx->setCursor(85, 240); gfx->printf("Precip: %d%% (Est: %.2f in)", (int)(weatherDoc["hourly"]["precipitation_probability"][idx] | 0), (float)(weatherDoc["hourly"]["precipitation"][idx] | 0.0f));
+    gfx->setTextColor(GFX_WHITE); gfx->setCursor(85, 286); gfx->printf("Wind: %.1f mph", (float)(weatherDoc["hourly"]["wind_speed_10m"][idx] | 0.0f));
+    gfx->setCursor(85, 332); gfx->printf("Humidity: %d%%", (int)(weatherDoc["hourly"]["relative_humidity_2m"][idx] | 0));
   } else {
     const char* dStr = weatherDoc["daily"]["time"][col] | "";
-    gfx->printf("Daily Detail: %s", dStr);
-    gfx->setTextSize(2);
-    gfx->setCursor(90, 155); gfx->printf("Condition: %s", wmoToText(weatherDoc["daily"]["weather_code"][col] | 0));
-    gfx->setCursor(90, 195); gfx->printf("High: %.1f F   |   Low: %.1f F", (float)(weatherDoc["daily"]["temperature_2m_max"][col] | 0.0f), (float)(weatherDoc["daily"]["temperature_2m_min"][col] | 0.0f));
-    gfx->setCursor(90, 235); gfx->printf("Precip Chance: %d%%  (Total: %.2f in)", (int)(weatherDoc["daily"]["precipitation_probability_max"][col] | 0), (float)(weatherDoc["daily"]["precipitation_sum"][col] | 0.0f));
-    gfx->setCursor(90, 275); gfx->printf("Max Wind: %.1f mph", (float)(weatherDoc["daily"]["wind_speed_10m_max"][col] | 0.0f));
+    gfx->printf("Daily Detail: %s", formatCardDate(dStr).c_str());
+    gfx->setTextColor(GFX_CYAN); gfx->setCursor(85, 148); gfx->printf("Condition: %s", wmoToText(weatherDoc["daily"]["weather_code"][col] | 0));
+    gfx->setTextColor(GFX_WHITE); gfx->setCursor(85, 194); gfx->printf("High: %.1f F | Low: %.1f F", (float)(weatherDoc["daily"]["temperature_2m_max"][col] | 0.0f), (float)(weatherDoc["daily"]["temperature_2m_min"][col] | 0.0f));
+    gfx->setTextColor(GFX_YELLOW); gfx->setCursor(85, 240); gfx->printf("Precip: %d%% (Tot: %.2f in)", (int)(weatherDoc["daily"]["precipitation_probability_max"][col] | 0), (float)(weatherDoc["daily"]["precipitation_sum"][col] | 0.0f));
+    gfx->setTextColor(GFX_WHITE); gfx->setCursor(85, 286); gfx->printf("Max Wind: %.1f mph", (float)(weatherDoc["daily"]["wind_speed_10m_max"][col] | 0.0f));
   }
   gfx->fillRoundRect(580, 385, 130, 44, 8, GFX_BLUE); gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(615, 399); gfx->print("Back");
 }
