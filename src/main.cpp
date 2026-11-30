@@ -55,8 +55,8 @@ unsigned long lastTitleScrollMs = 0;
 #define SCREEN_WIDTH 800
 #define SCREEN_HEIGHT 480
 const char* NTP_SERVER = "pool.ntp.org";
-const char* TIMEZONE = "America/New_York";
-Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE,VSYNC,HSYNC,PCLK,R0,R1,R2,R3,R4,G0,G1,G2,G3,G4,G5,B0,B1,B2,B3,B4,0,8,4,8,0,8,4,8,1,16000000);
+const char* TIMEZONE = "EST5EDT,M3.2.0,M11.1.0";
+Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE,VSYNC,HSYNC,PCLK,R0,R1,R2,R3,R4,G0,G1,G2,G3,G4,G5,B0,B1,B2,B3,B4,0,8,4,8,0,8,4,8,1,16000000,false,0,0,SCREEN_WIDTH*10);
 Arduino_RGB_Display *gfx = new Arduino_RGB_Display(SCREEN_WIDTH, SCREEN_HEIGHT, rgbpanel);
 TAMC_GT911 ts = TAMC_GT911(TOUCH_SDA, TOUCH_SCL, TOUCH_INT, TOUCH_RST, SCREEN_WIDTH, SCREEN_HEIGHT);
 
@@ -70,10 +70,11 @@ JsonDocument weatherDoc; bool weatherLoaded = false;
 enum ScreenState { SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON };
 ScreenState currentScreen = SCREEN_WEATHER;
 bool inStreamSession = false; bool showDailyForecast = false; int inspectCol = -1;
-int brightnessMode = 0; // 0=Auto, 1=Day (255), 2=Dim (64)
 int themeMode = 0;      // 0=Auto (Open-Meteo Sunrise/Sunset only), 1=Light, 2=Dark
 bool lastIsDaylight = false;
 bool victronSolarInspect = false;
+bool victronBgDrawn = false;
+bool victronSolarBgDrawn = false;
 
 extern struct tm timeinfo;
 bool isDaylightNow() {
@@ -100,13 +101,6 @@ uint16_t cWarn()  { return isDaylightNow() ? 0xB260 : GFX_YELLOW; }
 uint16_t cGood()  { return isDaylightNow() ? 0x0460 : GFX_GREEN; }
 uint16_t cBlue()  { return isDaylightNow() ? 0x02B7 : GFX_BLUE; }
 
-void applyBacklight() {
-  int b = 255;
-  if (brightnessMode == 1) b = 255;
-  else if (brightnessMode == 2) b = 64;
-  else b = (timeinfo.tm_hour >= 22 || timeinfo.tm_hour < 7) ? 64 : 255;
-  ledcWrite(BACKLIGHT_PIN, b);
-}
 IPAddress soundBarIP(192, 168, 12, 223); IPAddress victronIP(192, 168, 12, 97);
 YasState yas; struct tm timeinfo;
 unsigned long lastClockDraw = 0, lastWeatherFetch = 0, lastYasPoll = 0, lastVictronDraw = 0, lastTouchMs = 0, stoppedSinceMs = 0;
@@ -163,8 +157,10 @@ const char* wmoToText(int code) {
   if (code <= 82) return "Showers"; if (code <= 86) return "Snow Showers"; return "Thunderstorm";
 }
 void setup() {
-  Serial.begin(115200); ledcAttach(BACKLIGHT_PIN, 5000, 8); ledcWrite(BACKLIGHT_PIN, 255);
+  delay(200);
+  Serial.begin(115200);
   gfx->begin(); gfx->setRotation(0); gfx->fillScreen(GFX_BLACK);
+  ledcAttach(BACKLIGHT_PIN, 5000, 8); ledcWrite(BACKLIGHT_PIN, 255);
   TJpgDec.setCallback(tftOutput);
   ts.begin(); ts.setRotation(ROTATION_INVERTED);
   gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(20, 20); gfx->print("Connecting to Wi-Fi...");
@@ -185,7 +181,6 @@ void loop() {
   if (nowMs - lastClockDraw >= 1000) {
     lastClockDraw = nowMs;
     if (getLocalTime(&timeinfo)) {
-      applyBacklight();
       bool dayNow = isDaylightNow();
       if (dayNow != lastIsDaylight) { lastIsDaylight = dayNow; displayScreen(); }
       else drawTopBar();
@@ -237,15 +232,14 @@ void loop() {
   ts.read();
   if (ts.isTouched) {
     TP_Point p = *ts.points;
+    int rawX = p.x, rawY = p.y;
+    p.x = constrain(map(rawX, 0, 480, 0, SCREEN_WIDTH), 0, SCREEN_WIDTH - 1);
+    p.y = constrain(map(rawY, 0, 272, 0, SCREEN_HEIGHT), 0, SCREEN_HEIGHT - 1);
     if (touchStartY < 0) touchStartY = p.y;
     if (nowMs - lastTouchMs > 280) {
       if (p.y < 52) {
         inspectCol = -1; victronSolarInspect = false;
-        if (p.x >= 244 && p.x < 338) {
-          brightnessMode = (brightnessMode + 1) % 3;
-          applyBacklight();
-          drawTopBar();
-        } else if (p.x >= 342 && p.x < 438) {
+        if (p.x >= 342 && p.x < 438) {
           themeMode = (themeMode + 1) % 3;
           lastIsDaylight = isDaylightNow();
           displayScreen();
@@ -256,10 +250,12 @@ void loop() {
       } else if (currentScreen == SCREEN_VICTRON) {
         if (victronSolarInspect) {
           victronSolarInspect = false;
+          victronBgDrawn = false;
           displayVictronScreen();
           lastTouchMs = nowMs;
         } else if (p.x >= 410 && p.x <= 775 && p.y >= 68 && p.y <= 188) {
           victronSolarInspect = true;
+          victronSolarBgDrawn = false;
           displayVictronSolarCard();
           lastTouchMs = nowMs;
         }
@@ -278,6 +274,9 @@ void loop() {
   } else {
     if (touchStartY >= 0 && currentScreen == SCREEN_WEATHER && inspectCol < 0) {
       TP_Point p = *ts.points;
+    int rawX = p.x, rawY = p.y;
+    p.x = constrain(map(rawX, 0, 480, 0, SCREEN_WIDTH), 0, SCREEN_WIDTH - 1);
+    p.y = constrain(map(rawY, 0, 272, 0, SCREEN_HEIGHT), 0, SCREEN_HEIGHT - 1);
       if (abs((int)p.y - touchStartY) > 60) { showDailyForecast = !showDailyForecast; displayWeatherScreen(); lastTouchMs = nowMs; }
     }
     touchStartY = -1;
@@ -295,13 +294,6 @@ void drawTopBar() {
   char timeBuf[32];
   strftime(timeBuf, sizeof(timeBuf), "%a %I:%M:%S %p", &timeinfo);
   gfx->print(timeBuf);
-
-  const char* bLabels[3] = {"BL:Auto", "BL:Day", "BL:Dim"};
-  uint16_t bCol = (brightnessMode == 0) ? cCard() : ((brightnessMode == 1) ? cBlue() : cInner());
-  gfx->fillRoundRect(244, 8, 92, 34, 6, bCol);
-  gfx->drawRoundRect(244, 8, 92, 34, 6, cMuted());
-  gfx->setTextColor((brightnessMode == 1) ? GFX_WHITE : cText());
-  gfx->setCursor(250, 17); gfx->print(bLabels[brightnessMode]);
 
   const char* tLabels[3] = {"Th:Auto", "Th:Lite", "Th:Dark"};
   uint16_t tCol = (themeMode == 0) ? cCard() : cBlue();
@@ -323,6 +315,8 @@ void drawTopBar() {
 }
 
 void displayScreen() {
+  victronBgDrawn = false;
+  victronSolarBgDrawn = false;
   gfx->fillRect(0, 0, SCREEN_WIDTH, 50, cBar());
   drawTopBar();
   if (currentScreen == SCREEN_MUSIC) displayMusicScreen();
@@ -482,115 +476,109 @@ void displayInspectCard(int col) {
 }
 
 void displayVictronScreen() {
-  gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, cBg());
-
-  gfx->fillRoundRect(25, 68, 365, 392, 12, cCard());
-  gfx->drawRoundRect(25, 68, 365, 392, 12, cMuted());
-  gfx->setTextColor(cCyan()); gfx->setTextSize(2); gfx->setCursor(45, 86);
-  gfx->print(victronData.connected ? "24V BATTERY  |  LIVE" : "BATTERY  |  CONNECTING");
-
-  gfx->setTextColor(cText()); gfx->setTextSize(5); gfx->setCursor(45, 124);
-  gfx->printf("%.0f%%", victronData.soc);
-
+  if (!victronBgDrawn) {
+    gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, cBg());
+    gfx->fillRoundRect(25, 68, 365, 392, 12, cCard());
+    gfx->drawRoundRect(25, 68, 365, 392, 12, cMuted());
+    gfx->fillRoundRect(45, 352, 325, 88, 10, cInner());
+    gfx->setTextColor(cMuted(), cInner()); gfx->setTextSize(2); gfx->setCursor(60, 366);
+    gfx->print("POWER FLOW");
+    gfx->fillRoundRect(410, 68, 365, 120, 12, cCard());
+    gfx->drawRoundRect(410, 68, 365, 120, 12, cMuted());
+    gfx->setTextColor(cWarn(), cCard()); gfx->setTextSize(2); gfx->setCursor(430, 84);
+    gfx->print("SOLAR PV (3 MPPT)");
+    gfx->setTextColor(cMuted(), cCard()); gfx->setTextSize(1); gfx->setCursor(668, 86);
+    gfx->print("Tap for details");
+    gfx->fillRoundRect(410, 204, 365, 120, 12, cCard());
+    gfx->drawRoundRect(410, 204, 365, 120, 12, cMuted());
+    gfx->setTextColor(cCyan(), cCard()); gfx->setTextSize(2); gfx->setCursor(430, 220);
+    gfx->print("AC LOADS");
+    gfx->fillRoundRect(410, 340, 365, 120, 12, cCard());
+    gfx->drawRoundRect(410, 340, 365, 120, 12, cMuted());
+    victronBgDrawn = true;
+  }
+  char buf[40];
+  gfx->setTextColor(cCyan(), cCard()); gfx->setTextSize(2); gfx->setCursor(45, 86);
+  gfx->print(victronData.connected ? "24V BATTERY  |  LIVE      " : "BATTERY  |  CONNECTING    ");
+  snprintf(buf, sizeof(buf), "%.0f%%  ", victronData.soc);
+  gfx->setTextColor(cText(), cCard()); gfx->setTextSize(5); gfx->setCursor(45, 124); gfx->print(buf);
   const char* sysTxt = victronSysStateText(victronData.sysState);
-  int pillX = 202, pillW = 168;
-  int txtX = pillX + max(6, (pillW - (int)strlen(sysTxt) * 12) / 2);
-  gfx->fillRoundRect(pillX, 126, pillW, 36, 8, cInner());
-  gfx->setTextColor(cCyan()); gfx->setTextSize(2); gfx->setCursor(txtX, 136);
-  gfx->print(sysTxt);
-
+  int txtX = 202 + max(6, (168 - (int)strlen(sysTxt) * 12) / 2);
+  gfx->fillRoundRect(202, 126, 168, 36, 8, cInner());
+  gfx->setTextColor(cCyan(), cInner()); gfx->setTextSize(2); gfx->setCursor(txtX, 136); gfx->print(sysTxt);
   uint16_t socCol = (victronData.soc > 50) ? cGood() : ((victronData.soc > 20) ? cWarn() : GFX_RED);
-  gfx->fillRoundRect(45, 184, 325, 26, 8, cInner());
   int sw = map(constrain((int)victronData.soc, 0, 100), 0, 100, 0, 325);
   if (sw > 0) gfx->fillRoundRect(45, 184, sw, 26, 8, socCol);
-
+  if (sw < 325) gfx->fillRect(45 + sw, 184, 325 - sw, 26, cInner());
   const char* stTxt = (victronData.battState == 1) ? "Charging" : ((victronData.battState == 2) ? "Discharging" : "Idle");
-  gfx->setTextSize(2); gfx->setTextColor(cText());
-  gfx->setCursor(45, 232); gfx->printf("Voltage:  %.2f V", victronData.voltage);
-  gfx->setCursor(45, 268); gfx->printf("Current:  %.1f A  (%.0f W)", victronData.current, victronData.battPower);
-  gfx->setTextColor(socCol);
-  gfx->setCursor(45, 304); gfx->printf("Battery:  %s", stTxt);
-
-  gfx->fillRoundRect(45, 352, 325, 88, 10, cInner());
-  gfx->setTextColor(cMuted()); gfx->setTextSize(2); gfx->setCursor(60, 366);
-  gfx->print("POWER FLOW");
-  gfx->setTextColor(cText()); gfx->setCursor(60, 400);
-  if (victronData.shoreConnected) gfx->print("Shore -> Loads & Batt");
+  gfx->setTextSize(2); gfx->setTextColor(cText(), cCard());
+  snprintf(buf, sizeof(buf), "Voltage:  %.2f V      ", victronData.voltage);
+  gfx->setCursor(45, 232); gfx->print(buf);
+  snprintf(buf, sizeof(buf), "Current:  %.1f A (%.0f W)   ", victronData.current, victronData.battPower);
+  gfx->setCursor(45, 268); gfx->print(buf);
+  gfx->setTextColor(socCol, cCard());
+  snprintf(buf, sizeof(buf), "Battery:  %-14s", stTxt);
+  gfx->setCursor(45, 304); gfx->print(buf);
+  gfx->setTextColor(cText(), cInner()); gfx->setTextSize(2); gfx->setCursor(60, 400);
+  if (victronData.shoreConnected) gfx->print("Shore -> Loads & Batt   ");
   else if (victronData.battPower > 15.0f) gfx->print("Solar -> Battery & Loads");
   else if (victronData.pvPower > 15.0f) gfx->print("Solar + Batt -> AC Loads");
-  else gfx->print("Battery -> AC Loads");
-
+  else gfx->print("Battery -> AC Loads     ");
   float totalYield = victronData.pvYield0 + victronData.pvYield1 + victronData.pvYield2;
-  gfx->fillRoundRect(410, 68, 365, 120, 12, cCard());
-  gfx->drawRoundRect(410, 68, 365, 120, 12, cMuted());
-  gfx->setTextColor(cWarn()); gfx->setTextSize(2); gfx->setCursor(430, 84);
-  gfx->print("SOLAR PV (3 MPPT)");
-  gfx->setTextColor(cText()); gfx->setTextSize(4); gfx->setCursor(430, 114);
-  gfx->printf("%.0f W", victronData.pvPower);
-  gfx->setTextColor(cGood()); gfx->setTextSize(2); gfx->setCursor(430, 158);
-  gfx->printf("Today: %.2f kWh", totalYield);
-  gfx->setTextColor(cMuted()); gfx->setTextSize(1); gfx->setCursor(668, 86);
-  gfx->print("Tap for details");
-
-  gfx->fillRoundRect(410, 204, 365, 120, 12, cCard());
-  gfx->drawRoundRect(410, 204, 365, 120, 12, cMuted());
-  gfx->setTextColor(cCyan()); gfx->setTextSize(2); gfx->setCursor(430, 220);
-  gfx->print("AC LOADS");
-  gfx->setTextColor(cText()); gfx->setTextSize(4); gfx->setCursor(430, 250);
-  gfx->printf("%.0f W", victronData.acLoads);
-  gfx->setTextColor(cText()); gfx->setTextSize(2); gfx->setCursor(430, 294);
-  gfx->printf("Out: %.1f V  |  %.1f Hz", victronData.acOutV, victronData.acOutF);
-
-  gfx->fillRoundRect(410, 340, 365, 120, 12, cCard());
-  gfx->drawRoundRect(410, 340, 365, 120, 12, cMuted());
-  gfx->setTextColor(victronData.shoreConnected ? cGood() : cMuted());
+  snprintf(buf, sizeof(buf), "%.0f W    ", victronData.pvPower);
+  gfx->setTextColor(cText(), cCard()); gfx->setTextSize(4); gfx->setCursor(430, 114); gfx->print(buf);
+  snprintf(buf, sizeof(buf), "Today: %.2f kWh    ", totalYield);
+  gfx->setTextColor(cGood(), cCard()); gfx->setTextSize(2); gfx->setCursor(430, 158); gfx->print(buf);
+  snprintf(buf, sizeof(buf), "%.0f W    ", victronData.acLoads);
+  gfx->setTextColor(cText(), cCard()); gfx->setTextSize(4); gfx->setCursor(430, 250); gfx->print(buf);
+  snprintf(buf, sizeof(buf), "Out: %.1f V  |  %.1f Hz  ", victronData.acOutV, victronData.acOutF);
+  gfx->setTextColor(cText(), cCard()); gfx->setTextSize(2); gfx->setCursor(430, 294); gfx->print(buf);
+  gfx->setTextColor(victronData.shoreConnected ? cGood() : cMuted(), cCard());
   gfx->setTextSize(2); gfx->setCursor(430, 356);
-  gfx->print(victronData.shoreConnected ? "SHORE / GRID  |  ACTIVE" : "SHORE / GRID");
+  gfx->print(victronData.shoreConnected ? "SHORE / GRID  |  ACTIVE " : "SHORE / GRID            ");
   if (victronData.shoreConnected) {
-    gfx->setTextColor(cText()); gfx->setTextSize(4); gfx->setCursor(430, 386);
-    gfx->printf("%.0f W", victronData.shorePower);
-    gfx->setTextColor(cGood()); gfx->setTextSize(2); gfx->setCursor(430, 430);
-    gfx->print("AC Input Connected");
+    snprintf(buf, sizeof(buf), "%.0f W      ", victronData.shorePower);
+    gfx->setTextColor(cText(), cCard()); gfx->setTextSize(4); gfx->setCursor(430, 386); gfx->print(buf);
+    gfx->setTextColor(cGood(), cCard()); gfx->setTextSize(2); gfx->setCursor(430, 430); gfx->print("AC Input Connected      ");
   } else {
-    gfx->setTextColor(cWarn()); gfx->setTextSize(3); gfx->setCursor(430, 392);
-    gfx->print("DISCONNECTED");
-    gfx->setTextColor(cMuted()); gfx->setTextSize(2); gfx->setCursor(430, 430);
-    gfx->print("Running Off-Grid");
+    gfx->setTextColor(cWarn(), cCard()); gfx->setTextSize(3); gfx->setCursor(430, 392); gfx->print("DISCONNECTED  ");
+    gfx->setTextColor(cMuted(), cCard()); gfx->setTextSize(2); gfx->setCursor(430, 430); gfx->print("Running Off-Grid        ");
   }
 }
-
 void displayVictronSolarCard() {
-  gfx->fillRoundRect(60, 70, 680, 380, 14, cCard());
-  gfx->drawRoundRect(60, 70, 680, 380, 14, cWarn());
-
+  const char* names[3] = {"MPPT 0", "MPPT 1", "MPPT 2"};
+  if (!victronSolarBgDrawn) {
+    gfx->fillRoundRect(60, 70, 680, 380, 14, cCard());
+    gfx->drawRoundRect(60, 70, 680, 380, 14, cWarn());
+    for (int i = 0; i < 3; i++) {
+      int y = 145 + i * 74;
+      gfx->fillRoundRect(85, y, 630, 62, 10, cInner());
+      gfx->setTextColor(cCyan(), cInner()); gfx->setTextSize(3); gfx->setCursor(105, y + 19);
+      gfx->print(names[i]);
+    }
+    gfx->fillRoundRect(580, 385, 135, 44, 8, cBlue());
+    gfx->setTextColor(GFX_WHITE, cBlue()); gfx->setTextSize(2); gfx->setCursor(622, 399);
+    gfx->print("Back");
+    victronSolarBgDrawn = true;
+  }
   float totW = victronData.pvW0 + victronData.pvW1 + victronData.pvW2;
   float totKwh = victronData.pvYield0 + victronData.pvYield1 + victronData.pvYield2;
-
-  gfx->setTextColor(cWarn()); gfx->setTextSize(3); gfx->setCursor(85, 92);
-  gfx->printf("Solar Chargers  |  %.0f W", totW);
-
-  const char* names[3] = {"MPPT 0", "MPPT 1", "MPPT 2"};
+  char buf[40];
+  snprintf(buf, sizeof(buf), "Solar Chargers  |  %.0f W    ", totW);
+  gfx->setTextColor(cWarn(), cCard()); gfx->setTextSize(3); gfx->setCursor(85, 92); gfx->print(buf);
   float watts[3] = {victronData.pvW0, victronData.pvW1, victronData.pvW2};
   float volts[3] = {victronData.pvV0, victronData.pvV1, victronData.pvV2};
   float kwh[3]   = {victronData.pvYield0, victronData.pvYield1, victronData.pvYield2};
-
   for (int i = 0; i < 3; i++) {
     int y = 145 + i * 74;
-    gfx->fillRoundRect(85, y, 630, 62, 10, cInner());
-    gfx->setTextColor(cCyan()); gfx->setTextSize(3); gfx->setCursor(105, y + 19);
-    gfx->print(names[i]);
-    gfx->setTextColor(cText()); gfx->setCursor(255, y + 19);
-    gfx->printf("%.0f W", watts[i]);
-    gfx->setTextColor(cMuted()); gfx->setCursor(390, y + 19);
-    gfx->printf("%.1f V", volts[i]);
-    gfx->setTextColor(cGood()); gfx->setCursor(535, y + 19);
-    gfx->printf("%.2f kWh", kwh[i]);
+    gfx->setTextSize(3);
+    snprintf(buf, sizeof(buf), "%4.0f W", watts[i]);
+    gfx->setTextColor(cText(), cInner()); gfx->setCursor(255, y + 19); gfx->print(buf);
+    snprintf(buf, sizeof(buf), "%5.1f V", volts[i]);
+    gfx->setTextColor(cMuted(), cInner()); gfx->setCursor(390, y + 19); gfx->print(buf);
+    snprintf(buf, sizeof(buf), "%5.2f kWh", kwh[i]);
+    gfx->setTextColor(cGood(), cInner()); gfx->setCursor(535, y + 19); gfx->print(buf);
   }
-
-  gfx->setTextColor(cGood()); gfx->setTextSize(2); gfx->setCursor(85, 396);
-  gfx->printf("Combined Today: %.2f kWh", totKwh);
-
-  gfx->fillRoundRect(580, 385, 135, 44, 8, cBlue());
-  gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(622, 399);
-  gfx->print("Back");
+  snprintf(buf, sizeof(buf), "Combined Today: %.2f kWh    ", totKwh);
+  gfx->setTextColor(cGood(), cCard()); gfx->setTextSize(2); gfx->setCursor(85, 396); gfx->print(buf);
 }
