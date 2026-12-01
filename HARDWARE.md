@@ -11,7 +11,7 @@
   - `R0 = 45`, `R1 = 48`, `R2 = 47`, `R3 = 21`, `R4 = 14`
   - `G0 = 5`, `G1 = 6`, `G2 = 7`, `G3 = 15`, `G4 = 16`, `G5 = 4`
   - `B0 = 8`, `B1 = 3`, `B2 = 46`, `B3 = 9`, `B4 = 1`
-  - Timings: `hsync_polarity = 0, hsync_front_porch = 8, hsync_pulse_width = 4, hsync_back_porch = 8, vsync_polarity = 0, vsync_front_porch = 8, vsync_pulse_width = 4, vsync_back_porch = 8, pclk_active_neg = 1, prefer_speed = 12000000`
+  - Timings: `hsync_polarity = 0, hsync_front_porch = 8, hsync_pulse_width = 4, hsync_back_porch = 8, vsync_polarity = 0, vsync_front_porch = 8, vsync_pulse_width = 4, vsync_back_porch = 8, pclk_active_neg = 1, prefer_speed = 16000000`
 
 ## 3. Capacitive Touchscreen (GT911 via I2C - TAMC_GT911)
 - Pins: `TOUCH_SDA = 19`, `TOUCH_SCL = 20`, `TOUCH_INT = -1`, `TOUCH_RST = 38`, Resolution `800 x 480`.
