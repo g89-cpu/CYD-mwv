@@ -56,7 +56,7 @@ unsigned long lastTitleScrollMs = 0;
 #define SCREEN_HEIGHT 480
 const char* NTP_SERVER = "pool.ntp.org";
 const char* TIMEZONE = "EST5EDT,M3.2.0,M11.1.0";
-Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE,VSYNC,HSYNC,PCLK,R0,R1,R2,R3,R4,G0,G1,G2,G3,G4,G5,B0,B1,B2,B3,B4,0,8,4,8,0,8,4,8,1,12000000,false,0,0,SCREEN_WIDTH*10);
+Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(DE,VSYNC,HSYNC,PCLK,R0,R1,R2,R3,R4,G0,G1,G2,G3,G4,G5,B0,B1,B2,B3,B4,0,8,4,8,0,8,4,8,1,14000000,false,0,0,SCREEN_WIDTH*10);
 Arduino_RGB_Display *gfx = new Arduino_RGB_Display(SCREEN_WIDTH, SCREEN_HEIGHT, rgbpanel);
 TAMC_GT911 ts = TAMC_GT911(TOUCH_SDA, TOUCH_SCL, TOUCH_INT, TOUCH_RST, SCREEN_WIDTH, SCREEN_HEIGHT);
 
@@ -105,7 +105,7 @@ IPAddress soundBarIP(192, 168, 12, 223); IPAddress victronIP(192, 168, 12, 97);
 YasState yas; struct tm timeinfo;
 unsigned long lastClockDraw = 0, lastWeatherFetch = 0, lastYasPoll = 0, lastVictronDraw = 0, lastTouchMs = 0, stoppedSinceMs = 0;
 int touchStartY = -1;
-void fetchWeatherData(); void drawTopBar(); void displayScreen();
+void fetchWeatherData(); void startWeatherFetchAsync(); extern volatile bool weatherNeedsRedraw; void drawTopBar(); void displayScreen();
 void displayMusicScreen(); void displayWeatherScreen(); void displayInspectCard(int col); void displayVictronScreen(); void displayVictronSolarCard();
 String formatCardHour(const char* iso) {
   if (!iso || strlen(iso) < 16) return String(iso ? iso : "");
@@ -165,6 +165,8 @@ void setup() {
   ts.begin(); ts.setRotation(ROTATION_INVERTED);
   gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(20, 20); gfx->print("Connecting to Wi-Fi...");
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.setSleep(false);
+  WiFi.setSleep(false);
   while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print("."); }
   if (MDNS.begin("esp32-display")) {
     IPAddress r;
@@ -225,8 +227,12 @@ void loop() {
     gfx->print(win);
   }
   if (currentScreen == SCREEN_VICTRON && nowMs - lastVictronDraw >= 1500) { lastVictronDraw = nowMs; if (victronSolarInspect) displayVictronSolarCard(); else displayVictronScreen(); }
-  if (nowMs - lastWeatherFetch >= 900000UL) {
-    lastWeatherFetch = nowMs; fetchWeatherData();
+  if (nowMs - lastWeatherFetch >= (weatherLoaded ? 900000UL : 15000UL)) {
+    lastWeatherFetch = nowMs;
+    startWeatherFetchAsync();
+  }
+  if (weatherNeedsRedraw) {
+    weatherNeedsRedraw = false;
     if (currentScreen == SCREEN_WEATHER && inspectCol == -1) displayWeatherScreen();
   }
   ts.read();
@@ -280,6 +286,20 @@ void loop() {
       if (abs((int)p.y - touchStartY) > 60) { showDailyForecast = !showDailyForecast; displayWeatherScreen(); lastTouchMs = nowMs; }
     }
     touchStartY = -1;
+  }
+}
+volatile bool weatherTaskRunning = false;
+volatile bool weatherNeedsRedraw = false;
+void weatherTask(void* pv) {
+  fetchWeatherData();
+  weatherNeedsRedraw = true;
+  weatherTaskRunning = false;
+  vTaskDelete(NULL);
+}
+void startWeatherFetchAsync() {
+  if (!weatherTaskRunning) {
+    weatherTaskRunning = true;
+    xTaskCreatePinnedToCore(weatherTask, "weatherTask", 12288, NULL, 1, NULL, 0);
   }
 }
 void fetchWeatherData() {
