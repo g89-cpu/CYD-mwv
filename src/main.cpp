@@ -67,6 +67,7 @@ bool tftOutput(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
 }
 const char* WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast?latitude=39.9276&longitude=-74.7379&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America/New_York&forecast_days=5";
 JsonDocument weatherDoc; bool weatherLoaded = false;
+SemaphoreHandle_t weatherMutex = NULL;
 enum ScreenState { SCREEN_MUSIC, SCREEN_WEATHER, SCREEN_VICTRON };
 ScreenState currentScreen = SCREEN_WEATHER;
 bool inStreamSession = false; bool showDailyForecast = false; int inspectCol = -1;
@@ -80,13 +81,20 @@ extern struct tm timeinfo;
 bool isDaylightNow() {
   if (themeMode == 1) return true;
   if (themeMode == 2) return false;
-  if (!weatherLoaded) return false;
-  const char* sr = weatherDoc["daily"]["sunrise"][0] | "";
-  const char* ss = weatherDoc["daily"]["sunset"][0] | "";
-  if (strlen(sr) < 16 || strlen(ss) < 16) return false;
-  int nowMin  = timeinfo.tm_hour * 60 + timeinfo.tm_min;
-  int riseMin = atoi(sr + 11) * 60 + atoi(sr + 14);
-  int setMin  = atoi(ss + 11) * 60 + atoi(ss + 14);
+  if (!weatherLoaded || !weatherMutex) return false;
+  int riseMin = 0, setMin = 0; bool valid = false;
+  if (xSemaphoreTake(weatherMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    const char* sr = weatherDoc["daily"]["sunrise"][0] | "";
+    const char* ss = weatherDoc["daily"]["sunset"][0] | "";
+    if (strlen(sr) >= 16 && strlen(ss) >= 16) {
+      riseMin = atoi(sr + 11) * 60 + atoi(sr + 14);
+      setMin  = atoi(ss + 11) * 60 + atoi(ss + 14);
+      valid = true;
+    }
+    xSemaphoreGive(weatherMutex);
+  }
+  if (!valid) return false;
+  int nowMin = timeinfo.tm_hour * 60 + timeinfo.tm_min;
   return (nowMin >= riseMin && nowMin < setMin);
 }
 
@@ -173,13 +181,16 @@ void setup() {
     if (MDNS.queryHost("SoundBarSetup_XXXX", r)) soundBarIP = r;
     if (MDNS.queryHost("venus", r)) victronIP = r;
   }
+  weatherMutex = xSemaphoreCreateMutex();
   configTzTime(TIMEZONE, NTP_SERVER); getLocalTime(&timeinfo);
-  victronInit(victronIP); yasPoll(soundBarIP, yas); fetchWeatherData();
+  victronInit(victronIP);
+  if (currentScreen == SCREEN_MUSIC) yasPoll(soundBarIP, yas);
+  fetchWeatherData();
   lastWeatherFetch = lastYasPoll = millis(); displayScreen();
 }
 void loop() {
   unsigned long nowMs = millis();
-  victronLoop();
+  if (currentScreen == SCREEN_VICTRON) victronLoop(); else victronDisconnect();
   if (nowMs - lastClockDraw >= 1000) {
     lastClockDraw = nowMs;
     if (getLocalTime(&timeinfo)) {
@@ -188,32 +199,12 @@ void loop() {
       else drawTopBar();
     }
   }
-  if (nowMs - lastYasPoll >= 2500) {
+  if (currentScreen == SCREEN_MUSIC && (nowMs - lastYasPoll >= 2500)) {
     lastYasPoll = nowMs;
     String prevTitle = yas.title, prevState = yas.transportState; int prevVol = yas.volume;
     yasPoll(soundBarIP, yas);
-    bool activeStream = (yas.transportState == "PLAYING" && yas.isWifiStream);
-    if (activeStream) {
-      stoppedSinceMs = 0;
-      if (!inStreamSession) {
-        inStreamSession = true;
-        if (currentScreen != SCREEN_MUSIC) { currentScreen = SCREEN_MUSIC; displayScreen(); }
-      }
-    } else if (!yas.isWifiStream) {
-      stoppedSinceMs = 0;
-      if (inStreamSession) {
-        inStreamSession = false;
-        if (currentScreen != SCREEN_WEATHER) { currentScreen = SCREEN_WEATHER; displayScreen(); }
-      }
-    } else {
-      if (stoppedSinceMs == 0) stoppedSinceMs = nowMs;
-      if (inStreamSession && (nowMs - stoppedSinceMs >= 15000UL)) {
-        inStreamSession = false;
-        if (currentScreen != SCREEN_WEATHER) { currentScreen = SCREEN_WEATHER; displayScreen(); }
-      }
-    }
     if (yas.title != prevTitle) titleScrollOffset = 0;
-    if (currentScreen == SCREEN_MUSIC && (yas.title != prevTitle || yas.transportState != prevState || yas.volume != prevVol)) displayMusicScreen();
+    if (yas.title != prevTitle || yas.transportState != prevState || yas.volume != prevVol) displayMusicScreen();
   }
   if (currentScreen == SCREEN_MUSIC && yas.title.length() > 29 && (nowMs - lastTitleScrollMs >= 240)) {
     lastTitleScrollMs = nowMs;
@@ -227,7 +218,8 @@ void loop() {
     gfx->print(win);
   }
   if (currentScreen == SCREEN_VICTRON && nowMs - lastVictronDraw >= 1500) { lastVictronDraw = nowMs; if (victronSolarInspect) displayVictronSolarCard(); else displayVictronScreen(); }
-  if (nowMs - lastWeatherFetch >= (weatherLoaded ? 900000UL : 15000UL)) {
+  unsigned long weatherInterval = !weatherLoaded ? 15000UL : ((currentScreen == SCREEN_WEATHER) ? 900000UL : 3600000UL);
+  if (nowMs - lastWeatherFetch >= weatherInterval) {
     lastWeatherFetch = nowMs;
     startWeatherFetchAsync();
   }
@@ -249,9 +241,14 @@ void loop() {
           themeMode = (themeMode + 1) % 3;
           lastIsDaylight = isDaylightNow();
           displayScreen();
-        } else if (p.x >= 440 && p.x < 560) { currentScreen = SCREEN_MUSIC; displayScreen(); }
-        else if (p.x >= 560 && p.x < 680) { currentScreen = SCREEN_WEATHER; displayScreen(); }
-        else if (p.x >= 680) { currentScreen = SCREEN_VICTRON; displayScreen(); }
+        } else if (p.x >= 440 && p.x < 560) {
+          currentScreen = SCREEN_MUSIC; yasPoll(soundBarIP, yas); lastYasPoll = millis(); displayScreen();
+        } else if (p.x >= 560 && p.x < 680) {
+          currentScreen = SCREEN_WEATHER; displayScreen();
+          if (!weatherLoaded || (millis() - lastWeatherFetch >= 900000UL)) { lastWeatherFetch = millis(); startWeatherFetchAsync(); }
+        } else if (p.x >= 680) {
+          currentScreen = SCREEN_VICTRON; lastVictronReconnect = 0; victronLoop(); displayScreen();
+        }
         lastTouchMs = nowMs;
       } else if (currentScreen == SCREEN_VICTRON) {
         if (victronSolarInspect) {
@@ -299,13 +296,19 @@ void weatherTask(void* pv) {
 void startWeatherFetchAsync() {
   if (!weatherTaskRunning) {
     weatherTaskRunning = true;
-    xTaskCreatePinnedToCore(weatherTask, "weatherTask", 12288, NULL, 1, NULL, 0);
+    xTaskCreatePinnedToCore(weatherTask, "weatherTask", 16384, NULL, 1, NULL, 0);
   }
 }
 void fetchWeatherData() {
-  WiFiClientSecure client; client.setInsecure(); HTTPClient http;
+  WiFiClientSecure client; client.setInsecure(); HTTPClient http; http.setTimeout(12000);
   if (http.begin(client, WEATHER_API_URL)) {
-    if (http.GET() == HTTP_CODE_OK && !deserializeJson(weatherDoc, http.getString())) weatherLoaded = true;
+    if (http.GET() == HTTP_CODE_OK) {
+      String payload = http.getString();
+      JsonDocument tmpDoc;
+      if (!deserializeJson(tmpDoc, payload) && weatherMutex && xSemaphoreTake(weatherMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        weatherDoc = std::move(tmpDoc); weatherLoaded = true; xSemaphoreGive(weatherMutex);
+      }
+    }
     http.end();
   }
 }
@@ -437,7 +440,7 @@ void displayMusicScreen() {
 
 void displayWeatherScreen() {
   gfx->fillRect(0, 51, SCREEN_WIDTH, SCREEN_HEIGHT - 51, cBg());
-  if (!weatherLoaded) { gfx->setTextColor(cWarn()); gfx->setTextSize(2); gfx->setCursor(30, 100); gfx->print("Loading weather..."); return; }
+  if (!weatherLoaded || !weatherMutex || xSemaphoreTake(weatherMutex, pdMS_TO_TICKS(200)) != pdTRUE) { gfx->setTextColor(cWarn()); gfx->setTextSize(2); gfx->setCursor(30, 100); gfx->print("Loading weather..."); return; }
   float curTemp = weatherDoc["current"]["temperature_2m"] | 0.0f;
   float feelsLike = weatherDoc["current"]["apparent_temperature"] | 0.0f;
   int curCode = weatherDoc["current"]["weather_code"] | 0;
@@ -470,9 +473,11 @@ void displayWeatherScreen() {
     }
     gfx->setTextSize(1); gfx->setTextColor(cMuted()); gfx->setCursor(x + 14, 440); gfx->print("Tap for details");
   }
+  xSemaphoreGive(weatherMutex);
 }
 
 void displayInspectCard(int col) {
+  if (!weatherMutex || xSemaphoreTake(weatherMutex, pdMS_TO_TICKS(200)) != pdTRUE) return;
   gfx->fillRoundRect(60, 70, 680, 380, 14, cCard()); gfx->drawRoundRect(60, 70, 680, 380, 14, cCyan());
   gfx->setTextColor(cText()); gfx->setTextSize(3); gfx->setCursor(85, 92);
   if (!showDailyForecast) {
@@ -493,6 +498,7 @@ void displayInspectCard(int col) {
     gfx->setTextColor(cText()); gfx->setCursor(85, 286); gfx->printf("Max Wind: %.1f mph", (float)(weatherDoc["daily"]["wind_speed_10m_max"][col] | 0.0f));
   }
   gfx->fillRoundRect(580, 385, 130, 44, 8, cBlue()); gfx->setTextColor(GFX_WHITE); gfx->setTextSize(2); gfx->setCursor(615, 399); gfx->print("Back");
+  xSemaphoreGive(weatherMutex);
 }
 
 void displayVictronScreen() {
