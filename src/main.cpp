@@ -113,6 +113,7 @@ IPAddress soundBarIP(192, 168, 12, 223); IPAddress victronIP(192, 168, 12, 97);
 YasState yas; struct tm timeinfo;
 unsigned long lastClockDraw = 0, lastWeatherFetch = 0, lastYasPoll = 0, lastVictronDraw = 0, lastTouchMs = 0, stoppedSinceMs = 0;
 int touchStartY = -1;
+bool touchReleased = true;
 void fetchWeatherData(); void startWeatherFetchAsync(); extern volatile bool weatherNeedsRedraw; void drawTopBar(); void displayScreen();
 void displayMusicScreen(); void displayWeatherScreen(); void displayInspectCard(int col); void displayVictronScreen(); void displayVictronSolarCard();
 String formatCardHour(const char* iso) {
@@ -228,7 +229,8 @@ void loop() {
     if (currentScreen == SCREEN_WEATHER && inspectCol == -1) displayWeatherScreen();
   }
   ts.read();
-  if (ts.isTouched) {
+  if (ts.isTouched && touchReleased) {
+    touchReleased = false;
     TP_Point p = *ts.points;
     int rawX = p.x, rawY = p.y;
     p.x = constrain(map(rawX, 0, 480, 0, SCREEN_WIDTH), 0, SCREEN_WIDTH - 1);
@@ -274,7 +276,8 @@ void loop() {
         else if (p.y >= 165) { inspectCol = constrain(p.x / 160, 0, 4); displayInspectCard(inspectCol); lastTouchMs = nowMs; }
       }
     }
-  } else {
+  } else if (!ts.isTouched) {
+    touchReleased = true;
     if (touchStartY >= 0 && currentScreen == SCREEN_WEATHER && inspectCol < 0) {
       TP_Point p = *ts.points;
     int rawX = p.x, rawY = p.y;
